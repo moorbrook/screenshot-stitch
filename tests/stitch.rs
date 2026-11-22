@@ -274,3 +274,25 @@ fn zebra_stripes_are_insufficient_evidence() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn stationary_run_counts_toward_row_repeats() -> Result<()> {
+    // Row 5 appears 36 times in the first capture: a 33-row run and three
+    // isolated copies. It repeats too often to place a join, even though
+    // only the isolated copies survive the neighbour rule.
+    let mut first = vec![1];
+    first.extend([5; 33]);
+    first.extend([2, 3, 4, 5, 0, 5, 0, 5]);
+    let unrelated = [lines(&first)?, lines(&[5, 0, 5, 0, 5, 7, 8])?];
+    assert!(
+        plan(&unrelated).is_err(),
+        "frequent row joined unrelated captures"
+    );
+    let overlapping = [lines(&first)?, lines(&[2, 3, 4, 5, 0, 5, 0, 5, 7, 8])?];
+    assert_eq!(
+        plan(&overlapping)?.height,
+        44,
+        "distinct rows should place the capture beside the frequent row"
+    );
+    Ok(())
+}

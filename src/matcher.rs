@@ -117,18 +117,21 @@ fn scan_offsets(
         b_keys.clear();
         a_keys.extend(a.window(ax, width, power, ones));
         b_keys.extend(b.window(bx, width, power, ones));
-        drop_runs(&mut a_keys);
-        drop_runs(&mut b_keys);
-        for (y, key) in a_keys.iter().enumerate() {
-            if let Some(key) = key {
-                let bucket = index.entry(*key).or_default();
-                bucket.count_a += 1;
-                links[y] = bucket.head.replace(y).unwrap_or(usize::MAX);
-            }
+        // Repeats are counted over every window signature, runs included,
+        // before the neighbour rule drops the runs.
+        for key in a_keys.iter().flatten() {
+            index.entry(*key).or_default().count_a += 1;
         }
         for key in b_keys.iter().flatten() {
             if let Some(bucket) = index.get_mut(key) {
                 bucket.count_b += 1;
+            }
+        }
+        drop_runs(&mut a_keys);
+        drop_runs(&mut b_keys);
+        for (y, key) in a_keys.iter().enumerate() {
+            if let Some(bucket) = key.and_then(|k| index.get_mut(&k)) {
+                links[y] = bucket.head.replace(y).unwrap_or(usize::MAX);
             }
         }
         for (y, key) in a_keys.iter().enumerate() {
