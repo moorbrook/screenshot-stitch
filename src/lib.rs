@@ -1,1 +1,179 @@
-//! Joins overlapping screenshots of one scrolling view into a single long image.
+//! Content-based placement and composition of scrolling screenshots.
+mod matcher;
+pub mod png_io;
+
+use anyhow::{Result, ensure};
+use std::ops::Range;
+
+/// Input indices on opposite sides of a failed join.
+#[derive(Debug)]
+pub struct NoOverlap(pub usize, pub usize);
+impl std::fmt::Display for NoOverlap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no confirmed overlap chain (inputs {} and {})",
+            self.0 + 1,
+            self.1 + 1
+        )
+    }
+}
+impl std::error::Error for NoOverlap {}
+
+pub type Pixel = [u8; 4];
+
+#[derive(Debug)]
+pub struct Frame {
+    width: usize,
+    pixels: Vec<Pixel>,
+}
+
+impl Frame {
+    /// # Errors
+    /// Returns an error for empty or incomplete rows.
+    pub fn new(width: usize, pixels: Vec<Pixel>) -> Result<Self> {
+        ensure!(
+            width > 0 && !pixels.is_empty() && pixels.len().is_multiple_of(width),
+            "invalid frame dimensions"
+        );
+        Ok(Self { width, pixels })
+    }
+    #[must_use]
+    pub fn width(&self) -> usize {
+        self.width
+    }
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.pixels.len() / self.width
+    }
+    #[must_use]
+    pub fn row(&self, y: usize) -> &[Pixel] {
+        &self.pixels[y * self.width..(y + 1) * self.width]
+    }
+}
+
+#[derive(Debug)]
+pub struct Placement {
+    pub frame: usize,
+    pub x: usize,
+    pub y: usize,
+    pub rows: Range<usize>,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    pub width: usize,
+    pub height: usize,
+    pub placements: Vec<Placement>,
+}
+
+fn fixed_rows(frames: &[Frame], limit: usize, bottom: bool) -> usize {
+    let width = frames.iter().map(Frame::width).min().unwrap_or_default();
+    let mut ink = false;
+    let count = (0..limit)
+        .take_while(|&i| {
+            let row = |f: &Frame| if bottom { f.height() - 1 - i } else { i };
+            let first = &frames[0].row(row(&frames[0]))[..width];
+            let equal = frames[1..].iter().all(|f| &f.row(row(f))[..width] == first);
+            ink |= equal && first.iter().any(|p| p != &first[0]);
+            equal
+        })
+        .count();
+    // Full rows can be compared directly at equal widths. Across different
+    // widths a strip of the scrolling background alone cannot identify a bar.
+    let distinct_band = count > 0
+        && count < limit
+        && frames.iter().all(|f| {
+            let (last, next) = if bottom {
+                (f.height() - count, f.height() - count - 1)
+            } else {
+                (count - 1, count)
+            };
+            f.row(last)[0] != f.row(next)[0]
+        });
+    if ink || distinct_band || frames.iter().all(|f| f.width == width) {
+        count
+    } else {
+        0
+    }
+}
+
+/// Finds a complete chain; the error names two input indices at the break.
+/// # Errors
+/// Refuses disconnected inputs and unrepresentable canvas dimensions.
+pub fn plan(frames: &[Frame]) -> Result<Plan> {
+    ensure!(!frames.is_empty(), "no input frames");
+    let min_height = frames.iter().map(Frame::height).min().unwrap_or_default();
+    let (header, footer) = if frames.len() == 1 {
+        (0, 0)
+    } else {
+        let header = fixed_rows(frames, min_height, false);
+        (header, fixed_rows(frames, min_height - header, true))
+    };
+    let (order, edges) = matcher::chain(frames, header, footer)?;
+    let mut x = 0i64;
+    let mut y = 0usize;
+    let mut left = 0;
+    let mut right = 0;
+    let mut spans = Vec::new();
+    for (i, &id) in order.iter().enumerate() {
+        let start = if i == 0 { 0 } else { header };
+        let end = if let Some(&next) = order.get(i + 1) {
+            header + edges[id][next].dy
+        } else {
+            frames[id].height()
+        };
+        left = left.min(x);
+        right = right.max(
+            x.checked_add(i64::try_from(frames[id].width)?)
+                .ok_or_else(|| anyhow::anyhow!("canvas width overflow"))?,
+        );
+        spans.push((id, x, y, start..end));
+        y = y
+            .checked_add(end - start)
+            .ok_or_else(|| anyhow::anyhow!("canvas height overflow"))?;
+        if let Some(&next) = order.get(i + 1) {
+            x = x
+                .checked_add(edges[id][next].dx)
+                .ok_or_else(|| anyhow::anyhow!("canvas offset overflow"))?;
+        }
+    }
+    let width = usize::try_from(right.abs_diff(left))?;
+    let placements = spans
+        .into_iter()
+        .map(|(frame, x, y, rows)| {
+            Ok(Placement {
+                frame,
+                x: usize::try_from(x.abs_diff(left))?,
+                y,
+                rows,
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Plan {
+        width,
+        height: y,
+        placements,
+    })
+}
+
+/// # Errors
+/// Returns an error if the composed image exceeds available address space.
+pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
+    let background = frames[plan.placements[0].frame].row(0)[0];
+    let size = plan
+        .width
+        .checked_mul(plan.height)
+        .ok_or_else(|| anyhow::anyhow!("canvas too large"))?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(size)?;
+    pixels.resize(size, background);
+    for p in &plan.placements {
+        let frame = &frames[p.frame];
+        for (i, row) in p.rows.clone().enumerate() {
+            let start = (p.y + i) * plan.width + p.x;
+            pixels[start..start + frame.width].copy_from_slice(frame.row(row));
+        }
+    }
+    Frame::new(plan.width, pixels)
+}

@@ -9,6 +9,12 @@ name = "stitch"
 path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+bytemuck = "1"
+clap = { version = "4", features = ["derive"] }
+png = "0.18"
+rayon = "1"
+rustc-hash = "2"
 
 [profile.release]
 opt-level = 3
@@ -19,3 +25,6 @@ codegen-units = 1
 unwrap_used = "deny"
 expect_used = "deny"
 pedantic = { level = "warn", priority = -1 }
+
+[dev-dependencies]
+tempfile = "3"

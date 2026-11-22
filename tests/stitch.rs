@@ -1,0 +1,190 @@
+use anyhow::Result;
+use screenshot_stitch::{Frame, Pixel, compose, plan, png_io};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/reference")
+        .join(name)
+}
+
+#[test]
+fn reference_both_orders() -> Result<()> {
+    let mut frames = [
+        png_io::read(&fixture("top.png"))?.0,
+        png_io::read(&fixture("bottom.png"))?.0,
+    ];
+    for first in [0, 1] {
+        let layout = plan(&frames)?;
+        let p = &layout.placements;
+        assert_eq!(
+            (p[0].frame, p[0].x, p[1].x, p[1].y),
+            (first, 13, 0, 943),
+            "reference order and offset"
+        );
+        let image = compose(&frames, &layout)?;
+        assert_eq!(
+            (image.width(), image.height()),
+            (1988, 2500),
+            "reference canvas"
+        );
+        let bg = frames[first].row(0)[0];
+        for y in 0..2500 {
+            let (src, x) = if y < 943 {
+                (frames[first].row(y), 13)
+            } else {
+                (frames[1 - first].row(y - 943), 0)
+            };
+            let row = image.row(y);
+            assert!(
+                row[x..x + src.len()] == *src
+                    && row[..x]
+                        .iter()
+                        .chain(&row[x + src.len()..])
+                        .all(|p| *p == bg),
+                "reference pixels at row {y}"
+            );
+        }
+        frames.swap(0, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn shuffled_crops_rebuild_original() -> Result<()> {
+    const WIDTH: usize = 201;
+    let fixture = png_io::read(&fixture("top.png"))?.0;
+    let bg = fixture.row(0)[0];
+    let mut original = vec![vec![bg; WIDTH]; 182];
+    for (y, row) in original[1..181].iter_mut().enumerate() {
+        row[16..188].copy_from_slice(&fixture.row(7 * y + 10)[48..220]);
+    }
+    let bar = |width: usize, color: Pixel| {
+        let mut row = vec![bg; width];
+        row[2] = color;
+        row
+    };
+    original[0][..194].copy_from_slice(&bar(194, [1; 4]));
+    original[181][4..].copy_from_slice(&bar(197, [2; 4]));
+    let crop = |x: usize, w: usize, start: usize, end: usize| {
+        let mut pixels = bar(w, [1; 4]);
+        for row in &original[(start + 1)..=end] {
+            pixels.extend_from_slice(&row[x..x + w]);
+        }
+        pixels.extend(bar(w, [2; 4]));
+        Frame::new(w, pixels)
+    };
+    let shots = [
+        crop(4, 197, 109, 180)?,
+        crop(0, 194, 0, 87)?,
+        crop(7, 187, 52, 139)?,
+    ];
+    let image = compose(&shots, &plan(&shots)?)?;
+    assert_eq!(
+        (image.width(), image.height()),
+        (WIDTH, 182),
+        "shuffled canvas dimensions"
+    );
+    for (y, row) in original.iter().enumerate() {
+        assert!(
+            image.row(y) == row,
+            "shuffled crop/header/footer pixels at row {y}"
+        );
+    }
+    Ok(())
+}
+
+fn lines(ids: &[u8]) -> Result<Frame> {
+    let bg = [0, 0, 0, 255];
+    let mut pixels = vec![];
+    for &id in ids {
+        pixels.extend([bg, if id == 0 { bg } else { [id, 3, 1, 255] }, bg, bg]);
+    }
+    Frame::new(4, pixels)
+}
+
+#[test]
+fn repeated_text_prefers_most_matching_rows() -> Result<()> {
+    let frames = [
+        lines(&[8, 1, 2, 1, 2, 1, 2, 1, 2])?,
+        lines(&[1, 2, 1, 2, 1, 2, 9])?,
+    ];
+    let image = compose(&frames, &plan(&frames)?)?;
+    assert_eq!(
+        image.height(),
+        10,
+        "repeated text should retain longest supported overlap"
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_reference() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("joined.png");
+    let result = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .arg("-o")
+        .arg(&out)
+        .arg(fixture("bottom.png"))
+        .arg(fixture("top.png"))
+        .output()?;
+    assert!(
+        result.status.success(),
+        "CLI rejected reference pair: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let (image, meta) = png_io::read(&out)?;
+    assert_eq!(
+        (image.width(), image.height()),
+        (1988, 2500),
+        "CLI output dimensions"
+    );
+    let (_, input) = png_io::read(&fixture("bottom.png"))?;
+    assert_eq!(
+        (meta.srgb, meta.dimensions.map(|d| (d.xppu, d.yppu, d.unit))),
+        (
+            input.srgb,
+            input.dimensions.map(|d| (d.xppu, d.yppu, d.unit))
+        ),
+        "CLI output PNG metadata"
+    );
+    Ok(())
+}
+
+#[test]
+fn blank_rows_cannot_connect_unrelated_shots() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("first.png");
+    let b = dir.path().join("second.png");
+    let out = dir.path().join("out.png");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_stitch"))
+            .arg("-o")
+            .arg(&out)
+            .arg(&b)
+            .arg(&a)
+            .output()
+    };
+    let meta = png_io::Metadata::default();
+    png_io::write(&a, &lines(&[1, 0, 0, 0, 2, 0, 3, 0, 4, 0])?, &meta)?;
+    png_io::write(&b, &lines(&[5, 0, 0, 0, 6, 0, 7, 0, 8, 0])?, &meta)?;
+    let refused = run()?;
+    assert!(!refused.status.success(), "unrelated screenshots accepted");
+    let msg = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        msg.contains("overlap") && msg.contains("first.png") && msg.contains("second.png"),
+        "refusal must name the shots: {msg}"
+    );
+    assert!(!out.exists(), "refusal wrote output");
+    png_io::write(&b, &lines(&[2, 0, 3, 0, 4, 0, 8, 0])?, &meta)?;
+    assert!(run()?.status.success(), "overlapping variant refused");
+    assert_eq!(
+        png_io::read(&out)?.0.height(),
+        12,
+        "overlapping variant height"
+    );
+    Ok(())
+}

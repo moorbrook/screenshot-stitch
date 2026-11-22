@@ -11,6 +11,14 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 - Evidence for an overlap counts only rows that are not a single colour, because blank rows match anything.
 - Inputs that do not overlap are refused with a message naming the pair; nothing is written.
 
+## Matching rules
+
+- Compare the common left-aligned columns at each screen edge to find the fixed bars. For unequal widths, a uniformly coloured run must change colour at the scrolling body or contain a nonuniform row to distinguish it from the page background.
+- For each pair, try every horizontal offset that shares at least half the narrower frame and at least two columns. Polynomial prefix hashes give the signature of every row over exactly those columns. Ignore single-colour windows.
+- Three matching nonuniform rows are the minimum. At least 80% of the nonuniform rows on each side of the overlap must match. Both frames must extend the scrolling view. These cutoffs allow small badges and hover effects while rejecting blank overlaps.
+- Prefer more matching rows, then a wider shared window, then the smaller downward step, then the smaller absolute horizontal shift (leftward on an exact tie). Choose the complete directed chain with the greatest sum of matching rows. Equal-scoring chains are ordered lexicographically by frame width and pixel content.
+- Capture enough shared text for the thresholds above. Repeated identical passages can admit several placements even with exact pixel comparisons.
+
 ## Reference pair
 
 `tests/fixtures/reference/{top,bottom}.png` (1975x1872 and 1987x1557, RGBA, sRGB, 72 dpi). Correct join: bottom at dy=943, dx=-13 (bottom column c lies on top column c-13). 876 of the 929 overlap rows are identical in RGB; the rest are a "↓ 25 lines" badge in the last 52 rows of the top image and one hover underline at overlap row 692. Output is 1988x2500.
