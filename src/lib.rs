@@ -1,8 +1,11 @@
 //! Content-based placement and composition of scrolling screenshots.
 mod matcher;
 pub mod png_io;
+pub mod prefilter;
+pub mod scan;
 mod signature;
 
+pub use matcher::Edge;
 pub use signature::Signature;
 
 use anyhow::{Result, ensure};
@@ -70,19 +73,17 @@ pub struct Plan {
     pub width: usize,
     pub height: usize,
     pub placements: Vec<Placement>,
+    /// The join between each placement and the next.
+    pub joins: Vec<Edge>,
 }
 
-fn fixed_rows(frames: &[Signature], limit: usize, bottom: bool) -> usize {
-    let width = frames
-        .iter()
-        .map(Signature::width)
-        .min()
-        .unwrap_or_default();
+fn fixed_rows(frames: &[&Signature], limit: usize, bottom: bool) -> usize {
+    let width = frames.iter().map(|f| f.width()).min().unwrap_or_default();
     let mut ink = false;
     let count = (0..limit)
         .take_while(|&i| {
             let row = |f: &Signature| if bottom { f.height() - 1 - i } else { i };
-            let y = row(&frames[0]);
+            let y = row(frames[0]);
             let equal = frames[1..]
                 .iter()
                 .all(|f| frames[0].same_prefix(y, f, row(f), width));
@@ -109,6 +110,16 @@ fn fixed_rows(frames: &[Signature], limit: usize, bottom: bool) -> usize {
     }
 }
 
+/// Rows of fixed header and footer shared by every frame.
+pub(crate) fn fixed_header_footer(frames: &[&Signature]) -> (usize, usize) {
+    if frames.len() < 2 {
+        return (0, 0);
+    }
+    let min_height = frames.iter().map(|f| f.height()).min().unwrap_or_default();
+    let header = fixed_rows(frames, min_height, false);
+    (header, fixed_rows(frames, min_height - header, true))
+}
+
 /// Finds a complete chain; the error names two input indices at the break.
 /// # Errors
 /// Refuses disconnected inputs and unrepresentable canvas dimensions.
@@ -126,6 +137,7 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
                 y: 0,
                 rows: 0..frame.height(),
             }],
+            joins: vec![],
         });
     }
     let signatures: Vec<_> = frames.par_iter().map(Signature::new).collect();
@@ -136,18 +148,16 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
 /// # Errors
 /// Refuses disconnected inputs and unrepresentable canvas dimensions.
 pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
+    plan_refs(&frames.iter().collect::<Vec<_>>())
+}
+
+/// [`plan_signatures`] over borrowed signatures, so a caller can plan any
+/// subset of the signatures it holds.
+/// # Errors
+/// Refuses disconnected inputs and unrepresentable canvas dimensions.
+pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
     ensure!(!frames.is_empty(), "no input frames");
-    let min_height = frames
-        .iter()
-        .map(Signature::height)
-        .min()
-        .unwrap_or_default();
-    let (header, footer) = if frames.len() == 1 {
-        (0, 0)
-    } else {
-        let header = fixed_rows(frames, min_height, false);
-        (header, fixed_rows(frames, min_height - header, true))
-    };
+    let (header, footer) = fixed_header_footer(frames);
     let (order, edges) = matcher::chain(frames, header, footer)?;
     let mut x = 0i64;
     let mut y = 0usize;
@@ -188,8 +198,10 @@ pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
             })
         })
         .collect::<Result<_>>()?;
+    let joins = order.windows(2).map(|w| edges[w[0]][w[1]]).collect();
     let first = &frames[order[0]];
     Ok(Plan {
+        joins,
         background: background(first.width(), header..first.height() - footer, |x, y| {
             first.pixel(x, y)
         }),

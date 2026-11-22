@@ -1,0 +1,507 @@
+//! Finding which shots of a folder belong together, from content alone.
+//!
+//! Names order the work and pick which copy of a duplicate is kept; they
+//! never decide whether two shots belong together.
+use crate::matcher::{self, Placements};
+use crate::{Edge, Signature, fixed_header_footer, plan_refs};
+use anyhow::Result;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use serde::Serialize;
+use std::collections::VecDeque;
+
+/// Fewest matching rows for a scan to join a pair. `plan` accepts three,
+/// which suits shots a person picked; across every pair of a folder that
+/// admits joins on a repeated prompt or two, so the scan asks for more.
+pub const JOIN_FLOOR: usize = 12;
+/// Fewest matching rows, and least matched share (per cent), for a shot to
+/// count as contained in another.
+pub const CONTAIN_FLOOR: usize = 12;
+pub const CONTAIN_PERCENT: usize = 95;
+/// Share (per cent) of informative rows identical at the same position for
+/// two same-size shots to count as near-duplicates (a cursor or hover apart).
+pub const NEAR_PERCENT: usize = 90;
+
+/// One input: its name, used only for reporting and tie-breaks, and its
+/// signature.
+pub struct Shot {
+    pub name: String,
+    pub signature: Signature,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Join {
+    pub from: String,
+    pub to: String,
+    /// Rows from the top of `from` to the top of `to`.
+    pub dy: usize,
+    /// Columns from the left of `from` to the left of `to`.
+    pub dx: i64,
+    pub matched: usize,
+    pub informative: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Group {
+    /// Shots in scroll order.
+    pub shots: Vec<String>,
+    pub joins: Vec<Join>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Duplicate {
+    pub kept: String,
+    pub copies: Vec<String>,
+    /// Pixel-identical, rather than a cursor or hover apart.
+    pub exact: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Contained {
+    pub inner: String,
+    pub outer: String,
+    pub dy: usize,
+    pub dx: i64,
+    pub matched: usize,
+    pub informative: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Ambiguous {
+    pub shots: Vec<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct Report {
+    pub groups: Vec<Group>,
+    pub duplicates: Vec<Duplicate>,
+    pub contained: Vec<Contained>,
+    pub ambiguous: Vec<Ambiguous>,
+    /// Joins and containments below the scan's floors: listed, not acted on.
+    pub weak: Vec<Join>,
+    /// Containments short of the floor, or with columns outside the outer
+    /// shot: listed, not acted on.
+    pub possibly_contained: Vec<Contained>,
+    pub unjoinable: Vec<Ambiguous>,
+}
+
+/// Placements of one pair of kept shots. Joins come from bodies cut at the
+/// pair's own fixed bars; containment from whole frames, because a shot
+/// flush with the top or bottom of its container (a stitched output beside
+/// its inputs) matches there so fully that the bars would swallow it.
+struct Pair {
+    a: usize,
+    b: usize,
+    found: Placements,
+    whole: Placements,
+}
+
+/// Rows below which a placement is weak, as a rule on one edge.
+fn joins(e: &Edge) -> bool {
+    e.score >= JOIN_FLOOR
+}
+
+/// Groups `shots`, which must be sorted by name.
+/// # Errors
+/// Only on arithmetic overflow in a placement.
+pub fn scan(shots: &[Shot]) -> Result<Report> {
+    let mut report = Report::default();
+    let kept = duplicates(shots, &mut report);
+    let pairs: Vec<Pair> = kept
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &a)| kept[i + 1..].iter().map(move |&b| (a, b)))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|(a, b)| {
+            let (sa, sb) = (&shots[a].signature, &shots[b].signature);
+            let (header, footer) = fixed_header_footer(&[sa, sb]);
+            let found = matcher::pair(
+                &sa.body(header..sa.height() - footer),
+                &sb.body(header..sb.height() - footer),
+            )?;
+            // Containment needs one shot to fit inside the other.
+            let fits =
+                |x: &Signature, y: &Signature| x.width() <= y.width() && x.height() <= y.height();
+            let whole = if fits(sa, sb) || fits(sb, sa) {
+                matcher::pair(&sa.body(0..sa.height()), &sb.body(0..sb.height()))?
+            } else {
+                [Edge::default(); 4]
+            };
+            Ok(Pair { a, b, found, whole })
+        })
+        .collect::<Result<_>>()?;
+
+    // Accepted joins as a directed edge list, plus weak ones for the report.
+    let mut edges: FxHashMap<(usize, usize), Edge> = FxHashMap::default();
+    let mut inside: Vec<(usize, usize, Edge)> = Vec::new();
+    for p in &pairs {
+        for (from, to, e) in [(p.a, p.b, p.found[0]), (p.b, p.a, p.found[1])] {
+            if joins(&e) {
+                edges.insert((from, to), e);
+            } else if e.score > 0 {
+                report.weak.push(join(shots, from, to, &e));
+            }
+        }
+        for (inner, outer, e) in [(p.b, p.a, p.whole[2]), (p.a, p.b, p.whole[3])] {
+            let columns_inside = e.width == shots[inner].signature.width();
+            let strong = e.score >= CONTAIN_FLOOR && e.score * 100 >= e.evidence * CONTAIN_PERCENT;
+            if strong && columns_inside {
+                inside.push((inner, outer, e));
+            } else if e.score > 0 {
+                report
+                    .possibly_contained
+                    .push(contained(shots, inner, outer, &e));
+            }
+        }
+    }
+
+    // A contained shot leaves the graph. If it joins a shot its container
+    // neither joins nor contains, which one belongs is not clear from content.
+    let joined = |x: usize, y: usize| edges.contains_key(&(x, y)) || edges.contains_key(&(y, x));
+    let related = |x: usize, y: usize| {
+        joined(x, y)
+            || inside
+                .iter()
+                .any(|&(i, o, _)| (i, o) == (y, x) || (i, o) == (x, y))
+    };
+    let mut removed = vec![false; shots.len()];
+    for &(inner, outer, e) in &inside {
+        report.contained.push(contained(shots, inner, outer, &e));
+        removed[inner] = true;
+        for &k in &kept {
+            if k != outer && k != inner && joined(inner, k) && !related(outer, k) {
+                report.ambiguous.push(Ambiguous {
+                    shots: names(shots, &[inner, outer, k]),
+                    reason: format!(
+                        "{} lies inside {} but also joins {}, which {} does not",
+                        shots[inner].name, shots[outer].name, shots[k].name, shots[outer].name
+                    ),
+                });
+            }
+        }
+    }
+    edges.retain(|&(a, b), _| !removed[a] && !removed[b]);
+
+    for component in components(shots.len(), &kept, &removed, &edges) {
+        if component.len() >= 2 {
+            group(shots, &component, &edges, &mut report)?;
+        }
+    }
+    Ok(report)
+}
+
+/// Lays out one component and, if it is one scroll, plans it as a group.
+fn group(
+    shots: &[Shot],
+    component: &[usize],
+    edges: &FxHashMap<(usize, usize), Edge>,
+    report: &mut Report,
+) -> Result<()> {
+    match layout(shots, component, edges)? {
+        Err(ambiguous) => report.ambiguous.push(ambiguous),
+        Ok(order) => {
+            let refs: Vec<&Signature> = order.iter().map(|&i| &shots[i].signature).collect();
+            match plan_refs(&refs) {
+                Ok(plan) => {
+                    let ids: Vec<usize> = plan.placements.iter().map(|p| order[p.frame]).collect();
+                    let joins = ids
+                        .windows(2)
+                        .zip(&plan.joins)
+                        .map(|(w, e)| join(shots, w[0], w[1], e))
+                        .collect();
+                    report.groups.push(Group {
+                        shots: names(shots, &ids),
+                        joins,
+                    });
+                }
+                Err(err) => report.unjoinable.push(Ambiguous {
+                    shots: names(shots, &order),
+                    reason: err.to_string(),
+                }),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn names(shots: &[Shot], ids: &[usize]) -> Vec<String> {
+    ids.iter().map(|&i| shots[i].name.clone()).collect()
+}
+
+fn contained(shots: &[Shot], inner: usize, outer: usize, e: &Edge) -> Contained {
+    Contained {
+        inner: shots[inner].name.clone(),
+        outer: shots[outer].name.clone(),
+        dy: e.dy,
+        dx: e.dx,
+        matched: e.score,
+        informative: e.evidence,
+    }
+}
+
+fn join(shots: &[Shot], from: usize, to: usize, e: &Edge) -> Join {
+    Join {
+        from: shots[from].name.clone(),
+        to: shots[to].name.clone(),
+        dy: e.dy,
+        dx: e.dx,
+        matched: e.score,
+        informative: e.evidence,
+    }
+}
+
+/// Collapses exact and near duplicates onto the first by name; returns the
+/// shots that remain.
+fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
+    let mut by_size: FxHashMap<(usize, usize), Vec<usize>> = FxHashMap::default();
+    for (i, s) in shots.iter().enumerate() {
+        by_size
+            .entry((s.signature.width(), s.signature.height()))
+            .or_default()
+            .push(i);
+    }
+    let mut copy_of = vec![None::<(usize, bool)>; shots.len()];
+    let mut sizes: Vec<_> = by_size.into_values().collect();
+    sizes.sort_unstable();
+    for ids in sizes {
+        for (n, &a) in ids.iter().enumerate() {
+            if copy_of[a].is_some() {
+                continue;
+            }
+            for &b in &ids[n + 1..] {
+                if copy_of[b].is_some() {
+                    continue;
+                }
+                let (sa, sb) = (&shots[a].signature, &shots[b].signature);
+                if sa.content() == sb.content() {
+                    copy_of[b] = Some((a, true));
+                } else if near_duplicate(sa, sb) {
+                    copy_of[b] = Some((a, false));
+                }
+            }
+        }
+    }
+    let mut sets: FxHashMap<usize, Duplicate> = FxHashMap::default();
+    for (b, link) in copy_of.iter().enumerate() {
+        if let Some((a, exact)) = *link {
+            let set = sets.entry(a).or_insert_with(|| Duplicate {
+                kept: shots[a].name.clone(),
+                copies: vec![],
+                exact: true,
+            });
+            set.copies.push(shots[b].name.clone());
+            set.exact &= exact;
+        }
+    }
+    let mut sets: Vec<_> = sets.into_values().collect();
+    sets.sort_unstable_by(|x, y| x.kept.cmp(&y.kept));
+    report.duplicates = sets;
+    (0..shots.len()).filter(|&i| copy_of[i].is_none()).collect()
+}
+
+/// Same size, and nearly every informative row identical at the same height.
+fn near_duplicate(a: &Signature, b: &Signature) -> bool {
+    let width = a.width();
+    let (mut same, mut informative) = (0, 0);
+    for y in 0..a.height() {
+        let ink = !a.uniform_prefix(y, width) || !b.uniform_prefix(y, width);
+        if ink {
+            informative += 1;
+            same += usize::from(a.prefix(y, width) == b.prefix(y, width));
+        }
+    }
+    same >= 3 && same * 100 >= informative * NEAR_PERCENT
+}
+
+fn components(
+    n: usize,
+    kept: &[usize],
+    removed: &[bool],
+    edges: &FxHashMap<(usize, usize), Edge>,
+) -> Vec<Vec<usize>> {
+    let mut neighbours = vec![Vec::new(); n];
+    for &(a, b) in edges.keys() {
+        neighbours[a].push(b);
+        neighbours[b].push(a);
+    }
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    for &start in kept {
+        if seen[start] || removed[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut component = vec![start];
+        let mut queue = VecDeque::from([start]);
+        while let Some(u) = queue.pop_front() {
+            for &v in &neighbours[u] {
+                if !seen[v] {
+                    seen[v] = true;
+                    component.push(v);
+                    queue.push_back(v);
+                }
+            }
+        }
+        component.sort_unstable();
+        out.push(component);
+    }
+    out
+}
+
+/// Places a component by a spanning tree of its joins, then checks each shot
+/// against the one before it in scroll order at the placed offset: the join
+/// that stitching uses, since the later shot wins over the earlier. (Checking
+/// shots further apart would fail on a badge at the bottom of the first that
+/// the middle shot covers.) Returns the shots in scroll order, or why they
+/// cannot be one scroll.
+fn layout(
+    shots: &[Shot],
+    component: &[usize],
+    edges: &FxHashMap<(usize, usize), Edge>,
+) -> Result<std::result::Result<Vec<usize>, Ambiguous>> {
+    let mut at: FxHashMap<usize, (i64, i64, Option<usize>)> = FxHashMap::default();
+    at.insert(component[0], (0, 0, None));
+    let mut queue = VecDeque::from([component[0]]);
+    while let Some(u) = queue.pop_front() {
+        let (uy, ux, _) = at[&u];
+        for &v in component {
+            if at.contains_key(&v) {
+                continue;
+            }
+            let place = if let Some(e) = edges.get(&(u, v)) {
+                Some((uy + i64::try_from(e.dy)?, ux + e.dx))
+            } else if let Some(e) = edges.get(&(v, u)) {
+                Some((uy - i64::try_from(e.dy)?, ux - e.dx))
+            } else {
+                None
+            };
+            if let Some((y, x)) = place {
+                at.insert(v, (y, x, Some(u)));
+                queue.push_back(v);
+            }
+        }
+    }
+    let mut order = component.to_vec();
+    order.sort_by_key(|i| (at[i].0, *i));
+    for pair in order.windows(2) {
+        let (p, q) = (pair[0], pair[1]);
+        let ((py, px, _), (qy, qx, _)) = (at[&p], at[&q]);
+        let (sp, sq) = (&shots[p].signature, &shots[q].signature);
+        let (dy, dx) = (qy - py, qx - px);
+        let overlap =
+            (py + i64::try_from(sp.height())?).min(qy + i64::try_from(sq.height())?) - py.max(qy);
+        if overlap <= 0 {
+            continue;
+        }
+        let agrees = match (edges.get(&(p, q)), edges.get(&(q, p))) {
+            (Some(e), _) if i64::try_from(e.dy)? == dy && e.dx == dx => true,
+            (_, Some(e)) if i64::try_from(e.dy)? == -dy && e.dx == -dx => true,
+            _ => {
+                let (header, footer) = fixed_header_footer(&[sp, sq]);
+                let check = matcher::placement(
+                    &sp.body(header..sp.height() - footer),
+                    &sq.body(header..sq.height() - footer),
+                    dy,
+                    dx,
+                )?;
+                check.is_none_or(|(score, evidence)| evidence < 3 || score * 5 >= evidence * 4)
+            }
+        };
+        if !agrees {
+            let common = shared_ancestor(&at, p, q);
+            let mut ids = vec![p, q];
+            ids.extend(common);
+            return Ok(Err(Ambiguous {
+                shots: names(shots, &ids),
+                reason: match common {
+                    Some(c) => format!(
+                        "{} and {} both continue from {} but disagree where they overlap",
+                        shots[p].name, shots[q].name, shots[c].name
+                    ),
+                    None => format!(
+                        "{} and {} disagree where they overlap",
+                        shots[p].name, shots[q].name
+                    ),
+                },
+            }));
+        }
+    }
+    Ok(Ok(order))
+}
+
+/// The nearest shot on both tree paths to the root.
+fn shared_ancestor(
+    at: &FxHashMap<usize, (i64, i64, Option<usize>)>,
+    p: usize,
+    q: usize,
+) -> Option<usize> {
+    let path = |mut x: usize| {
+        let mut out = vec![];
+        while let Some(parent) = at[&x].2 {
+            out.push(parent);
+            x = parent;
+        }
+        out
+    };
+    let ancestors = path(p);
+    path(q).into_iter().find(|x| ancestors.contains(x))
+}
+
+/// A folder's PNGs as signatures, and what was skipped.
+pub struct Folder {
+    pub shots: Vec<Shot>,
+    /// Files without a `.png` extension.
+    pub not_png: usize,
+    /// PNGs that could not be read, with the reason.
+    pub unreadable: Vec<(String, String)>,
+}
+
+/// Reads every PNG directly in `dir` (not subfolders), decoding each once
+/// and keeping only its signature.
+/// # Errors
+/// Reports a folder that cannot be listed.
+pub fn load(dir: &std::path::Path) -> Result<Folder> {
+    let mut not_png = 0;
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let png = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+        if png {
+            paths.push(path);
+        } else {
+            not_png += 1;
+        }
+    }
+    paths.sort();
+    let read: Vec<_> = paths
+        .par_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let signature = crate::png_io::read(path).map(|(frame, _)| Signature::new(&frame));
+            (name, signature)
+        })
+        .collect();
+    let mut shots = Vec::new();
+    let mut unreadable = Vec::new();
+    for (name, signature) in read {
+        match signature {
+            Ok(signature) => shots.push(Shot { name, signature }),
+            Err(err) => unreadable.push((name, format!("{err:#}"))),
+        }
+    }
+    Ok(Folder {
+        shots,
+        not_png,
+        unreadable,
+    })
+}

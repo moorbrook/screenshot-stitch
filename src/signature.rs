@@ -1,8 +1,13 @@
 //! Row signatures: everything the planner needs from a frame, without pixels.
 use crate::Frame;
+use crate::prefilter::Fingerprints;
 use std::ops::Range;
 
 pub(crate) const BASE: u64 = 0x100_0000_01b3;
+
+/// Rows per tile when building sums: each column's writes for a tile are
+/// contiguous, while the tile's source rows stay in cache.
+const TILE: usize = 64;
 
 /// Column-major polynomial prefix hashes of every row. The hash of row `y`
 /// over columns `[x, x + w)` is two contiguous reads, and a pixel is
@@ -12,6 +17,7 @@ pub struct Signature {
     sums: Vec<u64>,
     height: usize,
     width: usize,
+    fingerprints: Fingerprints,
 }
 
 impl Signature {
@@ -19,20 +25,28 @@ impl Signature {
     pub fn new(frame: &Frame) -> Self {
         let (width, height) = (frame.width(), frame.height());
         let mut sums = vec![0u64; (width + 1) * height];
-        for y in 0..height {
-            let mut hash = 0u64;
-            for (x, pixel) in frame.row(y).iter().enumerate() {
-                hash = hash
-                    .wrapping_mul(BASE)
-                    .wrapping_add(u64::from(u32::from_le_bytes(*pixel)));
-                sums[(x + 1) * height + y] = hash;
+        let mut hashes = [0u64; TILE];
+        for top in (0..height).step_by(TILE) {
+            let rows = TILE.min(height - top);
+            hashes[..rows].fill(0);
+            for x in 0..width {
+                let column = &mut sums[(x + 1) * height + top..][..rows];
+                for (i, (slot, hash)) in column.iter_mut().zip(&mut hashes).enumerate() {
+                    let pixel = u32::from_le_bytes(frame.row(top + i)[x]);
+                    *hash = hash.wrapping_mul(BASE).wrapping_add(u64::from(pixel));
+                    *slot = *hash;
+                }
             }
         }
         Self {
             sums,
             height,
             width,
+            fingerprints: Fingerprints::new(frame),
         }
+    }
+    pub(crate) fn fingerprints(&self) -> &Fingerprints {
+        &self.fingerprints
     }
     #[must_use]
     pub fn width(&self) -> usize {
@@ -46,8 +60,12 @@ impl Signature {
     /// their first `w` columns. Hashes reject fast; pixels decide, because
     /// structured pixel differences can collide under the polynomial hash.
     pub(crate) fn same_prefix(&self, y: usize, other: &Self, oy: usize, w: usize) -> bool {
-        self.sums[w * self.height + y] == other.sums[w * other.height + oy]
+        self.prefix(y, w) == other.prefix(oy, w)
             && (0..w).all(|x| self.pixel(x, y) == other.pixel(x, oy))
+    }
+    /// Hash of row `y` over its first `w` columns.
+    pub(crate) fn prefix(&self, y: usize, w: usize) -> u64 {
+        self.sums[w * self.height + y]
     }
     pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
         let i = x * self.height + y;
@@ -74,7 +92,7 @@ impl Signature {
 
 /// The scrolling rows of a signature, between its fixed header and footer.
 pub(crate) struct Body<'a> {
-    sig: &'a Signature,
+    pub sig: &'a Signature,
     start: usize,
     pub height: usize,
     pub width: usize,
