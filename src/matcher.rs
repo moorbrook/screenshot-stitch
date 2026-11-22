@@ -1,56 +1,10 @@
-use crate::{Frame, NoOverlap};
+use crate::NoOverlap;
+use crate::signature::{BASE, Body, Signature};
 use anyhow::Result;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::ops::Range;
-
-const BASE: u64 = 0x100_0000_01b3;
-
-// Column-major prefix hashes let all rows answer the same column-window query
-// in two contiguous reads. A constant row hashes to pixel * (1 + B + ...).
-struct Rows {
-    sums: Vec<u64>,
-    colors: Vec<u32>,
-    height: usize,
-    width: usize,
-}
-impl Rows {
-    fn new(frame: &Frame, header: usize, footer: usize) -> Self {
-        let height = frame.height() - header - footer;
-        let width = frame.width();
-        let mut sums = vec![0u64; (width + 1) * height];
-        let mut colors = vec![0; width * height];
-        for x in 0..width {
-            for y in 0..height {
-                let i = x * height + y;
-                let pixel = u32::from_le_bytes(frame.row(y + header)[x]);
-                colors[i] = pixel;
-                sums[i + height] = sums[i].wrapping_mul(BASE).wrapping_add(u64::from(pixel));
-            }
-        }
-        Self {
-            sums,
-            colors,
-            height,
-            width,
-        }
-    }
-    fn window(
-        &self,
-        x: usize,
-        width: usize,
-        power: u64,
-        ones: u64,
-    ) -> impl Iterator<Item = Option<u64>> + '_ {
-        let i = x * self.height;
-        let j = (x + width) * self.height;
-        (0..self.height).map(move |y| {
-            let hash = self.sums[j + y].wrapping_sub(self.sums[i + y].wrapping_mul(power));
-            (hash != ones.wrapping_mul(u64::from(self.colors[i + y]))).then_some(hash)
-        })
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Edge {
@@ -73,7 +27,7 @@ impl Edge {
 
 // Index both directions in a single scan. A negative vertical displacement
 // is the reverse edge. Each matching nonconstant row casts one vote.
-fn pair(a: &Rows, b: &Rows) -> Result<[Edge; 2]> {
+fn pair(a: &Body, b: &Body) -> Result<[Edge; 2]> {
     let common = a.width.min(b.width);
     let min_width = common.div_ceil(2).max(2);
     if common < min_width || a.height < 3 || b.height < 3 {
@@ -137,8 +91,8 @@ fn drop_runs(keys: &mut [Option<u64>]) {
 }
 
 fn scan_offsets(
-    a: &Rows,
-    b: &Rows,
+    a: &Body,
+    b: &Body,
     powers: &[(u64, u64)],
     offset: i64,
     shifts: Range<usize>,
@@ -273,22 +227,22 @@ impl Search<'_> {
 }
 
 pub(super) fn chain(
-    frames: &[Frame],
+    signatures: &[Signature],
     header: usize,
     footer: usize,
 ) -> Result<(Vec<usize>, Vec<Vec<Edge>>)> {
-    let n = frames.len();
+    let n = signatures.len();
     let mut edges = vec![vec![Edge::default(); n]; n];
     if n == 1 {
         return Ok((vec![0], edges));
     }
-    let signatures: Vec<_> = frames
-        .par_iter()
-        .map(|f| Rows::new(f, header, footer))
+    let bodies: Vec<_> = signatures
+        .iter()
+        .map(|s| s.body(header..s.height() - footer))
         .collect();
     for a in 0..n {
         for b in a + 1..n {
-            [edges[a][b], edges[b][a]] = pair(&signatures[a], &signatures[b])?;
+            [edges[a][b], edges[b][a]] = pair(&bodies[a], &bodies[b])?;
         }
     }
     let mut connected = vec![false; n];
@@ -307,9 +261,11 @@ pub(super) fn chain(
     }
     let mut order: Vec<_> = (0..n).collect();
     order.sort_unstable_by(|&i, &j| {
-        let a = &frames[i];
-        let b = &frames[j];
-        a.width.cmp(&b.width).then_with(|| a.pixels.cmp(&b.pixels))
+        let a = &signatures[i];
+        let b = &signatures[j];
+        a.width()
+            .cmp(&b.width())
+            .then_with(|| a.content().cmp(b.content()))
     });
     let incoming: Vec<_> = (0..n)
         .map(|i| edges.iter().map(|r| r[i].score).max().unwrap_or_default())

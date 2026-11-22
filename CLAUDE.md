@@ -17,7 +17,7 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 - For each pair, try every horizontal offset that shares at least half the narrower frame and at least two columns. Polynomial prefix hashes give the signature of every row over exactly those columns. Ignore single-colour windows.
 - Rows that fit many shifts carry no position, so they neither vote nor count as evidence. That covers a row identical to the row above or below it (a border column beside blank body, a box edge), and a row that both frames hold and that repeats more than 32 times in either one (zebra stripes, a ruled background). Rows that remain are the informative rows.
 - Three matching informative rows are the minimum. At least 80% of the informative rows on each side of the overlap must match. Both frames must extend the scrolling view. These cutoffs allow small badges and hover effects while rejecting blank overlaps.
-- Prefer more matching rows, then a wider shared window, then the smaller downward step, then the smaller absolute horizontal shift (leftward on an exact tie). Choose the complete directed chain with the greatest sum of matching rows. Equal-scoring chains are ordered lexicographically by frame width and pixel content.
+- Prefer more matching rows, then a wider shared window, then the smaller downward step, then the smaller absolute horizontal shift (leftward on an exact tie). Choose the complete directed chain with the greatest sum of matching rows. Equal-scoring chains are ordered lexicographically by frame width and row signatures.
 - Capture enough shared text for the thresholds above. Repeated identical passages can admit several placements even with exact pixel comparisons.
 
 ## Reference pair
