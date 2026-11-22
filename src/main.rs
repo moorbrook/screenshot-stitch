@@ -184,19 +184,27 @@ fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
         .file_stem()
         .map_or_else(|| "group".into(), |s| s.to_string_lossy().into_owned());
     let path = out.join(format!("{stem}-stitched.png"));
-    // Created exclusively, so two scans never overwrite each other's output.
+    // Encode into a temporary file, then link it to the final name: the link
+    // fails if that name exists, so two scans never overwrite each other's
+    // output, and a failed encode leaves no partial file under the name.
+    let temp = out.join(format!(".{stem}-stitched.{}.tmp", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
-        .with_context(|| {
-            format!(
-                "{} exists or cannot be created; not overwriting",
-                path.display()
-            )
-        })?;
-    png_io::write_to(file, &image, &metadata[0])
-        .with_context(|| format!("writing {}", path.display()))?;
+        .open(&temp)
+        .with_context(|| format!("creating {}", temp.display()))?;
+    let written = png_io::write_to(file, &image, &metadata[0])
+        .with_context(|| format!("writing {}", temp.display()))
+        .and_then(|()| {
+            std::fs::hard_link(&temp, &path).with_context(|| {
+                format!(
+                    "{} exists or cannot be created; not overwriting",
+                    path.display()
+                )
+            })
+        });
+    std::fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()))?;
+    written?;
     eprintln!("wrote {}", path.display());
     Ok(())
 }

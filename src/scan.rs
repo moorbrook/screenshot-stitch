@@ -8,6 +8,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 /// Fewest matching rows for a scan to join a pair. `plan` accepts three,
@@ -322,21 +323,30 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
 }
 
 /// Same size, and nearly every informative row identical at the same height.
-/// Rows that are one colour or equal a vertical neighbour carry no evidence,
-/// as in the matcher: a border column beside blank body matches anything.
+/// Rows that are one colour, equal a vertical neighbour, or repeat more than
+/// 32 times carry no evidence, as in the matcher. Equal rows are compared by
+/// pixels, because structured differences can collide under the hash.
 fn near_duplicate(a: &Signature, b: &Signature) -> bool {
     let (width, height) = (a.width(), a.height());
-    let telling = |s: &Signature, y: usize| {
+    let counts = |s: &Signature| {
+        let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
+        for y in 0..height {
+            *counts.entry(s.prefix(y, width)).or_insert(0) += 1;
+        }
+        counts
+    };
+    let (ca, cb) = (counts(a), counts(b));
+    let telling = |s: &Signature, c: &FxHashMap<u64, usize>, y: usize| {
         let row = s.prefix(y, width);
         let stationary = (y > 0 && s.prefix(y - 1, width) == row)
             || (y + 1 < height && s.prefix(y + 1, width) == row);
-        !stationary && !s.uniform_prefix(y, width)
+        !stationary && c[&row] <= 32 && !s.uniform_prefix(y, width)
     };
     let (mut same, mut informative) = (0, 0);
     for y in 0..height {
-        if telling(a, y) || telling(b, y) {
+        if telling(a, &ca, y) || telling(b, &cb, y) {
             informative += 1;
-            same += usize::from(a.prefix(y, width) == b.prefix(y, width));
+            same += usize::from(a.same_prefix(y, b, y, width));
         }
     }
     same >= 3 && same * 100 >= informative * NEAR_PERCENT
@@ -388,27 +398,37 @@ fn layout(
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
 ) -> Result<std::result::Result<Vec<usize>, Ambiguous>> {
+    // Grow a maximum spanning tree of the joins (Prim): each step places the
+    // shot with the strongest join to a placed one. Unlike a walk from the
+    // first name, the tree does not depend on which shot it starts from when
+    // scores differ, so a weaker repeat cannot outrank a real join.
     let mut at: FxHashMap<usize, (i64, i64, Option<usize>)> = FxHashMap::default();
     at.insert(component[0], (0, 0, None));
-    let mut queue = VecDeque::from([component[0]]);
-    while let Some(u) = queue.pop_front() {
-        let (uy, ux, _) = at[&u];
-        for &v in component {
-            if at.contains_key(&v) {
-                continue;
-            }
-            let place = if let Some(e) = edges.get(&(u, v)) {
-                Some((uy + i64::try_from(e.dy)?, ux + e.dx))
-            } else if let Some(e) = edges.get(&(v, u)) {
-                Some((uy - i64::try_from(e.dy)?, ux - e.dx))
-            } else {
-                None
-            };
-            if let Some((y, x)) = place {
-                at.insert(v, (y, x, Some(u)));
-                queue.push_back(v);
+    while at.len() < component.len() {
+        let mut best: Option<(usize, usize, usize, i64, i64)> = None;
+        for (&u, &(uy, ux, _)) in &at {
+            for &v in component {
+                if at.contains_key(&v) {
+                    continue;
+                }
+                let place = if let Some(e) = edges.get(&(u, v)) {
+                    Some((e.score, uy + i64::try_from(e.dy)?, ux + e.dx))
+                } else if let Some(e) = edges.get(&(v, u)) {
+                    Some((e.score, uy - i64::try_from(e.dy)?, ux - e.dx))
+                } else {
+                    None
+                };
+                if let Some((score, y, x)) = place
+                    && best.is_none_or(|(s, bu, bv, ..)| {
+                        (score, Reverse(u), Reverse(v)) > (s, Reverse(bu), Reverse(bv))
+                    })
+                {
+                    best = Some((score, u, v, y, x));
+                }
             }
         }
+        let Some((_, u, v, y, x)) = best else { break };
+        at.insert(v, (y, x, Some(u)));
     }
     let mut order = component.to_vec();
     order.sort_by_key(|i| (at[i].0, *i));
