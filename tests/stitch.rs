@@ -296,3 +296,41 @@ fn stationary_run_counts_toward_row_repeats() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn colliding_rows_are_not_a_fixed_header() -> Result<()> {
+    // With the hash base B = 2^40 + 435, pixel deltas [1, -870, 435^2]
+    // over three columns hash to zero mod 2^64, so `top` and `first`
+    // collide while differing in every pixel. A distinct row separates
+    // them in the first capture, so only the header comparison sees both.
+    let row = |values: [u32; 3]| values.map(u32::to_le_bytes);
+    let first = [0xFF00_1000, 0xFF00_5000, 0xFF00_7000];
+    let top = [first[0] + 1, first[1] - 870, first[2] + 189_225];
+    let rows = [
+        first,
+        [0xFF00_2000, 0xFF00_6000, 0xFF00_8000],
+        [0xFF00_3000, 0xFF00_6100, 0xFF00_9000],
+    ];
+    let next = [0xFF00_4000, 0xFF00_6200, 0xFF00_A000];
+    let a: Vec<Pixel> = [
+        top,
+        [0xFF00_0100, 0xFF00_0200, 0xFF00_0300],
+        rows[0],
+        rows[1],
+        rows[2],
+    ]
+    .into_iter()
+    .flat_map(row)
+    .collect();
+    let b: Vec<Pixel> = [rows[0], rows[1], rows[2], next]
+        .into_iter()
+        .flat_map(row)
+        .collect();
+    let frames = [Frame::new(3, a)?, Frame::new(3, b)?];
+    assert_eq!(
+        plan(&frames)?.height,
+        6,
+        "colliding top rows were taken for a fixed header"
+    );
+    Ok(())
+}
