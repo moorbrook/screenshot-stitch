@@ -82,9 +82,11 @@ fn fixed_rows(frames: &[Signature], limit: usize, bottom: bool) -> usize {
     let count = (0..limit)
         .take_while(|&i| {
             let row = |f: &Signature| if bottom { f.height() - 1 - i } else { i };
-            let first = frames[0].prefix(row(&frames[0]), width);
-            let equal = frames[1..].iter().all(|f| f.prefix(row(f), width) == first);
-            ink |= equal && !frames[0].uniform_prefix(row(&frames[0]), width);
+            let y = row(&frames[0]);
+            let equal = frames[1..]
+                .iter()
+                .all(|f| frames[0].same_prefix(y, f, row(f), width));
+            ink = ink || (equal && !frames[0].uniform_prefix(y, width));
             equal
         })
         .count();
@@ -111,6 +113,21 @@ fn fixed_rows(frames: &[Signature], limit: usize, bottom: bool) -> usize {
 /// # Errors
 /// Refuses disconnected inputs and unrepresentable canvas dimensions.
 pub fn plan(frames: &[Frame]) -> Result<Plan> {
+    if let [frame] = frames {
+        // One frame has nothing to match, so it needs no signature.
+        let pixel = |x, y| u32::from_le_bytes(frame.row(y)[x]);
+        return Ok(Plan {
+            background: background(frame.width(), 0..frame.height(), pixel),
+            width: frame.width(),
+            height: frame.height(),
+            placements: vec![Placement {
+                frame: 0,
+                x: 0,
+                y: 0,
+                rows: 0..frame.height(),
+            }],
+        });
+    }
     let signatures: Vec<_> = frames.par_iter().map(Signature::new).collect();
     plan_signatures(&signatures)
 }
@@ -172,11 +189,24 @@ pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
         })
         .collect::<Result<_>>()?;
     let first = &frames[order[0]];
+    Ok(Plan {
+        background: background(first.width(), header..first.height() - footer, |x, y| {
+            first.pixel(x, y)
+        }),
+        width,
+        height: y,
+        placements,
+    })
+}
+
+/// The commonest colour on the left and right edges of the scrolling rows
+/// (the first such row on a tie), so a coloured fixed bar never fills margins.
+fn background(width: usize, rows: Range<usize>, pixel: impl Fn(usize, usize) -> u32) -> Pixel {
     let mut counts = rustc_hash::FxHashMap::default();
-    let mut background = first.pixel(0, header);
+    let mut background = pixel(0, rows.start);
     let mut most = 0;
-    for row in header..first.height() - footer {
-        for color in [first.pixel(0, row), first.pixel(first.width() - 1, row)] {
+    for row in rows {
+        for color in [pixel(0, row), pixel(width - 1, row)] {
             let count = counts.entry(color).or_insert(0usize);
             *count += 1;
             if *count > most {
@@ -185,12 +215,7 @@ pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
             }
         }
     }
-    Ok(Plan {
-        background: background.to_le_bytes(),
-        width,
-        height: y,
-        placements,
-    })
+    background.to_le_bytes()
 }
 
 /// # Errors

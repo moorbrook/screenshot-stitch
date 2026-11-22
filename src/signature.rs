@@ -42,9 +42,12 @@ impl Signature {
     pub fn height(&self) -> usize {
         self.height
     }
-    /// Hash of row `y` over its first `w` columns.
-    pub(crate) fn prefix(&self, y: usize, w: usize) -> u64 {
-        self.sums[w * self.height + y]
+    /// Whether row `y` and row `oy` of `other` hold the same pixels over
+    /// their first `w` columns. Hashes reject fast; pixels decide, because
+    /// structured pixel differences can collide under the polynomial hash.
+    pub(crate) fn same_prefix(&self, y: usize, other: &Self, oy: usize, w: usize) -> bool {
+        self.sums[w * self.height + y] == other.sums[w * other.height + oy]
+            && (0..w).all(|x| self.pixel(x, y) == other.pixel(x, oy))
     }
     pub(crate) fn pixel(&self, x: usize, y: usize) -> u32 {
         let i = x * self.height + y;
@@ -53,7 +56,7 @@ impl Signature {
     }
     /// Whether row `y` is one colour over its first `w` columns.
     pub(crate) fn uniform_prefix(&self, y: usize, w: usize) -> bool {
-        self.prefix(y, w) == ones(w).wrapping_mul(u64::from(self.pixel(0, y)))
+        (1..w).all(|x| self.pixel(x, y) == self.pixel(0, y))
     }
     pub(crate) fn body(&self, rows: Range<usize>) -> Body<'_> {
         Body {
@@ -69,12 +72,6 @@ impl Signature {
     }
 }
 
-/// `1 + B + ... + B^(w-1)`: a single-colour run of `w` pixels hashes to
-/// `pixel * ones(w)`.
-pub(crate) fn ones(w: usize) -> u64 {
-    (0..w).fold(0u64, |o, _| o.wrapping_mul(BASE).wrapping_add(1))
-}
-
 /// The scrolling rows of a signature, between its fixed header and footer.
 pub(crate) struct Body<'a> {
     sig: &'a Signature,
@@ -85,7 +82,7 @@ pub(crate) struct Body<'a> {
 
 impl Body<'_> {
     /// Hash of each body row over columns `[x, x + width)`, or `None` where
-    /// that window is one colour. `power` is `B^width`, `ones` is `ones(width)`.
+    /// that window is one colour. `power` is `B^width`, `ones` is `1 + B + ... + B^(width-1)`.
     pub(crate) fn window(
         &self,
         x: usize,
