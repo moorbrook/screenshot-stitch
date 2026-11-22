@@ -15,7 +15,8 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 
 - Compare the common left-aligned columns at each screen edge to find the fixed bars. For unequal widths, a uniformly coloured run must change colour at the scrolling body or contain a nonuniform row to distinguish it from the page background.
 - For each pair, try every horizontal offset that shares at least half the narrower frame and at least two columns. Polynomial prefix hashes give the signature of every row over exactly those columns. Ignore single-colour windows.
-- Three matching nonuniform rows are the minimum. At least 80% of the nonuniform rows on each side of the overlap must match. Both frames must extend the scrolling view. These cutoffs allow small badges and hover effects while rejecting blank overlaps.
+- Rows that fit many shifts carry no position, so they neither vote nor count as evidence. That covers a row identical to the row above or below it (a border column beside blank body, a box edge), and a row that both frames hold and that repeats more than 32 times in either one (zebra stripes, a ruled background). Rows that remain are the informative rows.
+- Three matching informative rows are the minimum. At least 80% of the informative rows on each side of the overlap must match. Both frames must extend the scrolling view. These cutoffs allow small badges and hover effects while rejecting blank overlaps.
 - Prefer more matching rows, then a wider shared window, then the smaller downward step, then the smaller absolute horizontal shift (leftward on an exact tie). Choose the complete directed chain with the greatest sum of matching rows. Equal-scoring chains are ordered lexicographically by frame width and pixel content.
 - Capture enough shared text for the thresholds above. Repeated identical passages can admit several placements even with exact pixel comparisons.
 

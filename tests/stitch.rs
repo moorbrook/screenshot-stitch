@@ -56,9 +56,12 @@ fn reference_both_orders() -> Result<()> {
 #[test]
 fn shuffled_crops_rebuild_original() -> Result<()> {
     const WIDTH: usize = 201;
+    // A footer this tall is over 20% of the 30-row overlap, so it must be
+    // recognised as fixed for the join to be accepted.
+    const FOOTER: u8 = 12;
     let fixture = png_io::read(&fixture("top.png"))?.0;
     let bg = fixture.row(0)[0];
-    let mut original = vec![vec![bg; WIDTH]; 182];
+    let mut original = vec![vec![bg; WIDTH]; 181 + usize::from(FOOTER)];
     for (y, row) in original[1..181].iter_mut().enumerate() {
         row[16..188].copy_from_slice(&fixture.row(7 * y + 10)[48..220]);
     }
@@ -69,13 +72,17 @@ fn shuffled_crops_rebuild_original() -> Result<()> {
         row
     };
     original[0][..194].copy_from_slice(&bar(194, [1; 4]));
-    original[181][4..].copy_from_slice(&bar(197, [2; 4]));
+    for k in 0..FOOTER {
+        original[181 + usize::from(k)][4..].copy_from_slice(&bar(197, [2 + k; 4]));
+    }
     let crop = |x: usize, w: usize, start: usize, end: usize| {
         let mut pixels = bar(w, [1; 4]);
         for row in &original[(start + 1)..=end] {
             pixels.extend_from_slice(&row[x..x + w]);
         }
-        pixels.extend(bar(w, [2; 4]));
+        for k in 0..FOOTER {
+            pixels.extend(bar(w, [2 + k; 4]));
+        }
         Frame::new(w, pixels)
     };
     let shots = [
@@ -86,7 +93,7 @@ fn shuffled_crops_rebuild_original() -> Result<()> {
     let image = compose(&shots, &plan(&shots)?)?;
     assert_eq!(
         (image.width(), image.height()),
-        (WIDTH, 182),
+        (WIDTH, 181 + usize::from(FOOTER)),
         "shuffled canvas dimensions"
     );
     for (y, row) in original.iter().enumerate() {
@@ -180,12 +187,90 @@ fn blank_rows_cannot_connect_unrelated_shots() -> Result<()> {
         "refusal must name the shots: {msg}"
     );
     assert!(!out.exists(), "refusal wrote output");
+    let near = [
+        lines(&[1, 0, 7, 0, 8, 0, 9, 0, 5, 0])?,
+        lines(&[7, 0, 8, 0, 9, 0, 6, 0, 3, 0])?,
+    ];
+    assert!(
+        plan(&near).is_err(),
+        "blank rows lifted a 3-of-4 text match over the cutoff"
+    );
     png_io::write(&b, &lines(&[2, 0, 3, 0, 4, 0, 8, 0])?, &meta)?;
     assert!(run()?.status.success(), "overlapping variant refused");
     assert_eq!(
         png_io::read(&out)?.0.height(),
         12,
         "overlapping variant height"
+    );
+    Ok(())
+}
+
+#[test]
+fn stationary_border_is_insufficient_evidence() -> Result<()> {
+    let capture = |start: u8, marker: u8, rows: u8| {
+        let mut pixels = Vec::new();
+        for offset in 0..rows {
+            let id = start + offset;
+            let ink = if id.is_multiple_of(11) {
+                [id, marker, 1, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+            pixels.extend([[1, 1, 1, 255], [0, 0, 0, 255], ink, [0, 0, 0, 255]]);
+        }
+        Frame::new(4, pixels)
+    };
+    // The 35-row pair stays under the 32-repeat cutoff, so only the
+    // neighbour rule removes its border rows.
+    for (first, start, rows, height) in [(80, 35, 80, 115), (80, 55, 30, 85), (35, 11, 35, 46)] {
+        let unrelated = [capture(0, 1, first)?, capture(start, 2, rows)?];
+        assert!(
+            plan(&unrelated).is_err(),
+            "stationary border joined unrelated {rows}-row capture"
+        );
+        let overlapping = [capture(0, 1, first)?, capture(start, 1, rows)?];
+        assert_eq!(
+            plan(&overlapping)?.height,
+            height,
+            "distinctive rows should place bordered {rows}-row capture"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn zebra_stripes_are_insufficient_evidence() -> Result<()> {
+    // Alternating stripe rows repeat without touching, so only the sparse
+    // ink rows (marked per capture) can place a join.
+    let capture = |start: usize, rows: usize, marker: u8| {
+        let mut pixels = Vec::new();
+        for y in start..start + rows {
+            let stripe = if y % 2 == 0 {
+                [10, 10, 10, 255]
+            } else {
+                [20, 20, 20, 255]
+            };
+            for x in 0..64 {
+                let ink = y % 7 == 0 && x == (y / 7) % 50;
+                pixels.push(match (ink, x) {
+                    (true, _) => [200, u8::try_from(y % 256)?, marker, 255],
+                    (false, 3) => [9, 9, 9, 255],
+                    _ => stripe,
+                });
+            }
+        }
+        Frame::new(64, pixels)
+    };
+    let unrelated = [capture(0, 200, 1)?, capture(160, 60, 2)?];
+    assert!(
+        plan(&unrelated).is_err(),
+        "zebra stripes joined unrelated captures"
+    );
+    let overlapping = [capture(0, 200, 1)?, capture(160, 60, 1)?];
+    assert_eq!(
+        plan(&overlapping)?.height,
+        220,
+        "ink rows should place striped captures"
     );
     Ok(())
 }
