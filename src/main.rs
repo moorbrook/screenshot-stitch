@@ -160,7 +160,12 @@ fn run_scan(
     if let Some(out) = stitch {
         std::fs::create_dir_all(out)?;
         for group in &report.groups {
-            write_group(dir, out, &group.shots)?;
+            let paths: Vec<&Path> = group
+                .ids
+                .iter()
+                .map(|&i| folder.paths[i].as_path())
+                .collect();
+            write_group(out, &paths)?;
         }
     }
     Ok(())
@@ -168,21 +173,31 @@ fn run_scan(
 
 // Decodes the group's files again for their pixels: the scan kept only
 // signatures, and only a requested write needs pixels.
-fn write_group(dir: &Path, out: &Path, shots: &[String]) -> Result<()> {
+fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
     let inputs = shots
         .par_iter()
-        .map(|name| png_io::read(&dir.join(name)).with_context(|| format!("reading {name}")))
+        .map(|path| png_io::read(path).with_context(|| format!("reading {}", path.display())))
         .collect::<Result<Vec<_>>>()?;
     let (frames, metadata): (Vec<_>, Vec<_>) = inputs.into_iter().unzip();
     let image = compose(&frames, &plan(&frames)?)?;
-    let stem = Path::new(&shots[0])
+    let stem = shots[0]
         .file_stem()
         .map_or_else(|| "group".into(), |s| s.to_string_lossy().into_owned());
     let path = out.join(format!("{stem}-stitched.png"));
-    ensure!(!path.exists(), "{} exists; not overwriting", path.display());
-    png_io::write(&path, &image, &metadata[0])
+    // Created exclusively, so two scans never overwrite each other's output.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| {
+            format!(
+                "{} exists or cannot be created; not overwriting",
+                path.display()
+            )
+        })?;
+    png_io::write_to(file, &image, &metadata[0])
         .with_context(|| format!("writing {}", path.display()))?;
-    println!("wrote {}", path.display());
+    eprintln!("wrote {}", path.display());
     Ok(())
 }
 
