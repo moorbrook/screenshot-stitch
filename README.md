@@ -29,7 +29,7 @@ target/release/stitch scan ~/Downloads --stitch ~/stitched
 
 Membership comes from content only; file names only order the output.
 
-Scanning `~/Downloads` on the MBP-M5Pro takes 1.10 s ± 0.09 s (hyperfine, 10 warm runs, release build). That folder holds 98 PNGs (175 MP, all 4,753 pairs compared) and 144 other files. Loading takes about 120 ms and matching about 905 ms.
+Scanning `~/Downloads` on the MBP-M5Pro takes 0.62 s ± 0.03 s (hyperfine, 10 warm runs, release build). That folder holds 98 PNGs (175 MP, all 4,753 pairs compared) and 144 other files. Loading takes about 120 ms and matching about 455 ms.
 
 By default `scan` writes nothing. `--stitch <dir>` writes one `<first shot>-stitched.png` per group into that folder. It refuses the scanned folder unless `--into-scanned-dir` is given, and it never overwrites a file. The scan decodes each file once and keeps only its row signatures. `--stitch` decodes a group's files a second time, because the scan kept no pixels.
 
