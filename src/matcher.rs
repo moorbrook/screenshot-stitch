@@ -1,15 +1,19 @@
 use crate::NoOverlap;
+use crate::prefilter;
 use crate::signature::{BASE, Body, Signature};
 use anyhow::Result;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
-use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Edge {
-    score: usize,
-    width: usize,
+pub struct Edge {
+    /// Matching informative rows at this placement; 0 means no placement.
+    pub score: usize,
+    /// Informative rows on the side of the overlap that has more of them.
+    pub evidence: usize,
+    /// Columns compared: the shared span of the two frames at this shift.
+    pub width: usize,
     pub dx: i64,
     pub dy: usize,
 }
@@ -25,28 +29,47 @@ impl Edge {
     }
 }
 
+/// Placements of one pair: `[a then b, b then a, b inside a, a inside b]`.
+/// A contained placement passes the same evidence rule as a join but is
+/// never a join, because the inner frame adds no rows.
+pub type Placements = [Edge; 4];
+
 // Index both directions in a single scan. A negative vertical displacement
 // is the reverse edge. Each matching nonconstant row casts one vote.
-fn pair(a: &Body, b: &Body) -> Result<[Edge; 2]> {
+pub(crate) fn pair(a: &Body, b: &Body) -> Result<Placements> {
+    pair_with(a, b, true)
+}
+
+// `prefilter: false` tries every shift; the prefilter claim says the result
+// is the same.
+fn pair_with(a: &Body, b: &Body, prefilter: bool) -> Result<Placements> {
     let common = a.width.min(b.width);
     let min_width = common.div_ceil(2).max(2);
     if common < min_width || a.height < 3 || b.height < 3 {
-        return Ok([Edge::default(); 2]);
+        return Ok([Edge::default(); 4]);
     }
-    let mut powers = vec![(1u64, 0u64); common + 1];
-    for i in 1..=common {
-        let (p, o) = powers[i - 1];
-        powers[i] = (p.wrapping_mul(BASE), o.wrapping_mul(BASE).wrapping_add(1));
-    }
+    let powers = powers(common);
     let shifts = (a.width - min_width) + (b.width - min_width) + 1;
     let offset = i64::try_from(b.width - min_width)?;
-    let chunk = shifts.div_ceil(4);
-    (0..shifts)
-        .into_par_iter()
-        .step_by(chunk)
-        .map(|start| scan_offsets(a, b, &powers, offset, start..shifts.min(start + chunk)))
+    let candidates = if prefilter {
+        prefilter::candidate_shifts(a.sig.fingerprints(), a.width, b.sig.fingerprints(), b.width)
+    } else {
+        None
+    };
+    let tried: Vec<usize> = match candidates {
+        Some(dxs) => dxs
+            .into_iter()
+            .filter_map(|dx| usize::try_from(dx + offset).ok())
+            .filter(|&s| s < shifts)
+            .collect(),
+        None => (0..shifts).collect(),
+    };
+    let chunk = tried.len().div_ceil(4).max(1);
+    tried
+        .par_chunks(chunk)
+        .map(|part| scan_offsets(a, b, &powers, offset, part))
         .try_reduce(
-            || [Edge::default(); 2],
+            || [Edge::default(); 4],
             |left, right| {
                 Ok(std::array::from_fn(|i| {
                     if left[i].rank() >= right[i].rank() {
@@ -90,27 +113,48 @@ fn drop_runs(keys: &mut [Option<u64>]) {
     }
 }
 
-fn scan_offsets(
-    a: &Body,
-    b: &Body,
-    powers: &[(u64, u64)],
-    offset: i64,
-    shifts: Range<usize>,
-) -> Result<[Edge; 2]> {
-    let mut best = [Edge::default(); 2];
-    let mut votes = vec![0usize; a.height + b.height];
-    let mut a_ink = vec![0; a.height + 1];
-    let mut b_ink = vec![0; b.height + 1];
-    let mut index: FxHashMap<u64, Bucket> = FxHashMap::default();
-    let mut a_keys = Vec::with_capacity(a.height);
-    let mut b_keys = Vec::with_capacity(b.height);
-    let mut links = vec![usize::MAX; a.height];
-    for shift in shifts {
-        let dx = i64::try_from(shift)? - offset;
+// Vote and evidence tables for one horizontal shift, reused across shifts.
+struct Tables {
+    votes: Vec<usize>,
+    a_ink: Vec<usize>,
+    b_ink: Vec<usize>,
+    index: FxHashMap<u64, Bucket>,
+    a_keys: Vec<Option<u64>>,
+    b_keys: Vec<Option<u64>>,
+    links: Vec<usize>,
+}
+
+impl Tables {
+    fn new(a: &Body, b: &Body) -> Self {
+        Self {
+            votes: vec![0; a.height + b.height],
+            a_ink: vec![0; a.height + 1],
+            b_ink: vec![0; b.height + 1],
+            index: FxHashMap::default(),
+            a_keys: Vec::with_capacity(a.height),
+            b_keys: Vec::with_capacity(b.height),
+            links: vec![usize::MAX; a.height],
+        }
+    }
+
+    // Fills the tables for shift `dx` (b column c on a column c + dx) and
+    // returns the shared window width. `votes[b.height + dy]` counts rows
+    // matching with b placed `dy` rows down a (negative: a below b);
+    // `a_ink`/`b_ink` are prefix counts of informative rows.
+    fn fill(&mut self, a: &Body, b: &Body, powers: &[(u64, u64)], dx: i64) -> Result<usize> {
         let ax = usize::try_from(dx.max(0))?;
         let bx = usize::try_from((-dx).max(0))?;
         let width = (a.width - ax).min(b.width - bx);
         let (power, ones) = powers[width];
+        let Self {
+            votes,
+            a_ink,
+            b_ink,
+            index,
+            a_keys,
+            b_keys,
+            links,
+        } = self;
         index.clear();
         votes.fill(0);
         a_keys.clear();
@@ -127,8 +171,8 @@ fn scan_offsets(
                 bucket.count_b += 1;
             }
         }
-        drop_runs(&mut a_keys);
-        drop_runs(&mut b_keys);
+        drop_runs(a_keys);
+        drop_runs(b_keys);
         for (y, key) in a_keys.iter().enumerate() {
             if let Some(bucket) = key.and_then(|k| index.get_mut(&k)) {
                 links[y] = bucket.head.replace(y).unwrap_or(usize::MAX);
@@ -152,31 +196,87 @@ fn scan_offsets(
                 }
             }
         }
-        for (slot, &score) in votes.iter().enumerate().filter(|(_, s)| **s >= 3) {
-            let (forward, ay, by) = if slot >= b.height {
-                (true, slot - b.height, 0)
+        Ok(width)
+    }
+
+    // Matching rows and informative rows (the larger side) at a vote slot.
+    fn at(&self, a: &Body, b: &Body, slot: usize) -> (usize, usize, bool, usize, usize, usize) {
+        let (forward, ay, by) = if slot >= b.height {
+            (true, slot - b.height, 0)
+        } else {
+            (false, 0, b.height - slot)
+        };
+        let overlap = (a.height.saturating_sub(ay)).min(b.height.saturating_sub(by));
+        let evidence = (self.a_ink[ay + overlap] - self.a_ink[ay])
+            .max(self.b_ink[by + overlap] - self.b_ink[by]);
+        (self.votes[slot], evidence, forward, ay, by, overlap)
+    }
+}
+
+fn powers(width: usize) -> Vec<(u64, u64)> {
+    let mut powers = vec![(1u64, 0u64); width + 1];
+    for i in 1..=width {
+        let (p, o) = powers[i - 1];
+        powers[i] = (p.wrapping_mul(BASE), o.wrapping_mul(BASE).wrapping_add(1));
+    }
+    powers
+}
+
+/// Matching informative rows and informative rows (larger side) with b
+/// placed at `(dy, dx)` in a's body (negative `dy`: b starts above a).
+/// `None` where the bodies share no rows or fewer than two columns.
+pub(crate) fn placement(a: &Body, b: &Body, dy: i64, dx: i64) -> Result<Option<(usize, usize)>> {
+    let ax = dx.max(0);
+    let bx = (-dx).max(0);
+    let width = (i64::try_from(a.width)? - ax).min(i64::try_from(b.width)? - bx);
+    let slot = i64::try_from(b.height)? + dy;
+    let slots = i64::try_from(a.height + b.height)?;
+    if width < 2 || slot <= 0 || slot >= slots {
+        return Ok(None);
+    }
+    let mut tables = Tables::new(a, b);
+    tables.fill(a, b, &powers(usize::try_from(width)?), dx)?;
+    let (score, evidence, ..) = tables.at(a, b, usize::try_from(slot)?);
+    Ok(Some((score, evidence)))
+}
+
+fn scan_offsets(
+    a: &Body,
+    b: &Body,
+    powers: &[(u64, u64)],
+    offset: i64,
+    shifts: &[usize],
+) -> Result<Placements> {
+    let mut best = [Edge::default(); 4];
+    let mut tables = Tables::new(a, b);
+    for &shift in shifts {
+        let dx = i64::try_from(shift)? - offset;
+        let width = tables.fill(a, b, powers, dx)?;
+        for slot in 0..tables.votes.len() {
+            if tables.votes[slot] < 3 {
+                continue;
+            }
+            let (score, evidence, forward, ay, by, overlap) = tables.at(a, b, slot);
+            if overlap == 0 || score * 5 < evidence * 4 {
+                continue;
+            }
+            // Both frames must contribute content at a scrolling join;
+            // otherwise one lies inside the other.
+            let slot = if forward && overlap == b.height {
+                2
+            } else if overlap == a.height && (!forward || ay == 0) {
+                3
             } else {
-                (false, 0, b.height - slot)
+                usize::from(!forward)
             };
-            let overlap = (a.height - ay).min(b.height - by);
-            if overlap == 0 {
-                continue;
-            }
-            // Both frames must contribute content at a scrolling join.
-            if (forward && (ay == 0 || overlap == b.height)) || (!forward && overlap == a.height) {
-                continue;
-            }
-            let evidence = (a_ink[ay + overlap] - a_ink[ay]).max(b_ink[by + overlap] - b_ink[by]);
-            if score * 5 < evidence * 4 {
-                continue;
-            }
             let edge = Edge {
                 score,
+                evidence,
                 width,
-                dx: if forward { dx } else { -dx },
+                dx: if slot == 0 || slot == 2 { dx } else { -dx },
                 dy: ay + by,
             };
-            let previous = &mut best[usize::from(!forward)];
+            let previous = &mut best[slot];
             if edge.rank() > previous.rank() {
                 *previous = edge;
             }
@@ -230,7 +330,7 @@ impl Search<'_> {
 }
 
 pub(super) fn chain(
-    signatures: &[Signature],
+    signatures: &[&Signature],
     header: usize,
     footer: usize,
 ) -> Result<(Vec<usize>, Vec<Vec<Edge>>)> {
@@ -245,7 +345,7 @@ pub(super) fn chain(
         .collect();
     for a in 0..n {
         for b in a + 1..n {
-            [edges[a][b], edges[b][a]] = pair(&bodies[a], &bodies[b])?;
+            [edges[a][b], edges[b][a], ..] = pair(&bodies[a], &bodies[b])?;
         }
     }
     let mut connected = vec![false; n];
@@ -292,4 +392,207 @@ pub(super) fn chain(
         return Err(NoOverlap(a, b).into());
     }
     Ok((search.best, edges))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Placements, pair_with};
+    use crate::{Frame, Pixel, Signature, prefilter};
+    use anyhow::Result;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(n).unwrap_or(1)).unwrap_or(0)
+        }
+        fn byte(&mut self, n: u8) -> u8 {
+            u8::try_from(self.next() % u64::from(n)).unwrap_or(0)
+        }
+    }
+
+    const BG: Pixel = [250, 250, 250, 255];
+
+    // A tall page of text-like rows: glyph runs from a small palette (so
+    // strips repeat across rows), blank lines, split rows whose only colour
+    // change sits at a random column, and a left border column.
+    fn page(rng: &mut Rng, width: usize, height: usize, tint: u8) -> Vec<Vec<Pixel>> {
+        (0..height)
+            .map(|_| {
+                let mut row = vec![BG; width];
+                match rng.below(8) {
+                    0 => {}
+                    1 => {
+                        let split = 1 + rng.below(width - 1);
+                        row[split..].fill([20, 20, tint, 255]);
+                    }
+                    _ => {
+                        let mut x = 8 + rng.below(40);
+                        while x + 12 < width {
+                            let glyph = [rng.byte(4) * 60, tint, 30, 255];
+                            let len = 2 + rng.below(9);
+                            row[x..x + len].fill(glyph);
+                            x += len + 1 + rng.below(30);
+                        }
+                    }
+                }
+                row[1] = [90, 90, 90, 255];
+                row
+            })
+            .collect()
+    }
+
+    fn crop(page: &[Vec<Pixel>], x: usize, w: usize, y: usize, h: usize) -> Result<Signature> {
+        let pixels = page[y..y + h]
+            .iter()
+            .flat_map(|row| row[x..x + w].iter().copied())
+            .collect();
+        Ok(Signature::new(&Frame::new(w, pixels)?))
+    }
+
+    fn both(a: &Signature, b: &Signature) -> Result<(Placements, Placements)> {
+        let (a, b) = (a.body(0..a.height()), b.body(0..b.height()));
+        Ok((pair_with(&a, &b, false)?, pair_with(&a, &b, true)?))
+    }
+
+    fn key(p: &Placements) -> Vec<(usize, usize, usize, i64, usize)> {
+        p.iter()
+            .map(|e| (e.score, e.evidence, e.width, e.dx, e.dy))
+            .collect()
+    }
+
+    #[test]
+    fn prefilter_never_changes_a_pair_result() -> Result<()> {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let (mut accepted, mut pruned, mut cases) = (0, 0, 0);
+        for round in 0..60 {
+            let width = 420 + rng.below(300);
+            let text = page(&mut rng, width, 400, 7);
+            let other = page(&mut rng, width, 400, 9);
+            let wa = width - rng.below(30);
+            let wb = width - rng.below(30);
+            let (xa, xb) = (rng.below(width - wa + 1), rng.below(width - wb + 1));
+            let ya = rng.below(100);
+            let ha = 60 + rng.below(150);
+            // Overlaps from none to most of a, including only a few rows.
+            let yb = (ya + ha).saturating_sub(rng.below(ha)).min(399 - 40);
+            let hb = (60 + rng.below(150)).min(400 - yb);
+            let a = crop(&text, xa, wa, ya, ha)?;
+            let mut pairs = vec![crop(&text, xb, wb, yb, hb)?, crop(&other, xb, wb, yb, hb)?];
+            if round % 10 == 0 {
+                // Common width either side of the claim's boundary.
+                let narrow = 2 * prefilter::SPAN - 2 + round / 10 % 2;
+                pairs.push(crop(&text, 0, narrow, yb, hb)?);
+            }
+            for b in &pairs {
+                let (full, fast) = both(&a, b)?;
+                assert_eq!(key(&full), key(&fast), "prefilter changed pair {round}");
+                cases += 1;
+                accepted += usize::from(full.iter().any(|e| e.score > 0));
+                let shifts = prefilter::candidate_shifts(
+                    a.fingerprints(),
+                    a.width(),
+                    b.fingerprints(),
+                    b.width(),
+                );
+                pruned += usize::from(shifts.is_some_and(|s| s.len() < a.width()));
+            }
+        }
+        assert!(accepted >= 20, "only {accepted} of {cases} pairs accepted");
+        assert!(
+            pruned >= 60,
+            "prefilter pruned only {pruned} of {cases} pairs"
+        );
+        Ok(())
+    }
+
+    // Three informative rows whose only colour change sits at one column,
+    // with blank rows between them.
+    fn edge_rows(width: usize, column: usize) -> Result<Vec<Vec<Pixel>>> {
+        let mut rows = vec![vec![BG; width]; 40];
+        for (i, y) in [10usize, 20, 30].into_iter().enumerate() {
+            let i = u8::try_from(i)?;
+            rows[y][column..=column].fill([10, i, 10, 255]);
+        }
+        Ok(rows)
+    }
+
+    #[test]
+    fn prefilter_keeps_three_rows_changing_at_the_window_edges() -> Result<()> {
+        let width = 500;
+        for (column, side) in [(width - 1, "right"), (0, "left")] {
+            let rows = edge_rows(width, column)?;
+            let (a, b) = (crop(&rows, 0, width, 0, 32)?, crop(&rows, 0, width, 8, 32)?);
+            let (full, fast) = both(&a, &b)?;
+            assert!(
+                full[0].score >= 3,
+                "{side} edge overlap should join: {:?}",
+                full[0]
+            );
+            assert_eq!(
+                key(&full),
+                key(&fast),
+                "prefilter changed the {side} edge overlap"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prefilter_keeps_a_body_row_equal_to_the_footer() -> Result<()> {
+        // a's last body row Z repeats as its first footer row. Inside the
+        // body Z has no equal neighbour, so the matcher counts it as one of
+        // exactly three matching rows. Each row changes colour only at its
+        // last column, so it yields one fingerprint.
+        let width = 400;
+        let line = |i: usize| {
+            let mut row = vec![BG; width];
+            row[width - 1] = [10, u8::try_from(i).unwrap_or(0), 10, 255];
+            row
+        };
+        // a: lines 0 1 2 3 4 | 4 (footer); b: lines 2 3 4 5 6.
+        let a = crop(&[0, 1, 2, 3, 4, 4].map(line), 0, width, 0, 6)?;
+        let b = crop(&[2, 3, 4, 5, 6].map(line), 0, width, 0, 5)?;
+        let (a, b) = (a.body(0..5), b.body(0..5));
+        let (full, fast) = (pair_with(&a, &b, false)?, pair_with(&a, &b, true)?);
+        assert_eq!(
+            full[0].score, 3,
+            "the three rows should join: {:?}",
+            full[0]
+        );
+        assert_eq!(
+            key(&full),
+            key(&fast),
+            "prefilter lost the body row beside the footer"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prefilter_stays_off_below_its_width() -> Result<()> {
+        // Frames 250 wide sharing a 125-column window: narrower than one
+        // strip, so no fingerprint can lie inside it and only trying every
+        // shift finds the join.
+        let mut rng = Rng(7);
+        let width = 250;
+        let left = page(&mut rng, width, 40, 3);
+        let mut right = page(&mut rng, width, 40, 5);
+        for (row, source) in right.iter_mut().zip(&left) {
+            row[..125].copy_from_slice(&source[125..]);
+        }
+        let a = crop(&left, 0, width, 0, 40)?;
+        let b = crop(&right, 0, width, 0, 40)?;
+        let (full, fast) = both(&a, &b)?;
+        assert!(
+            full.iter().any(|e| e.score >= 3 && e.width == 125),
+            "the 125-column window should match: {full:?}"
+        );
+        assert_eq!(key(&full), key(&fast), "prefilter ran below its width");
+        Ok(())
+    }
 }

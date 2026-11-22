@@ -20,6 +20,18 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 - Prefer more matching rows, then a wider shared window, then the smaller downward step, then the smaller absolute horizontal shift (leftward on an exact tie). Choose the complete directed chain with the greatest sum of matching rows. Equal-scoring chains are ordered lexicographically by frame width and row signatures.
 - Capture enough shared text for the thresholds above. Repeated identical passages can admit several placements even with exact pixel comparisons.
 
+## Prefilter
+
+- Each signature keeps winnowed fingerprints of its rows. Every 128-column strip with a colour change is hashed, and each run of 64 strip starts selects its leftmost smallest hash. Rows identical to a neighbour are skipped.
+- `pair()` tries only shifts with at least three fingerprint votes. Every shift at which the matcher can reach its three-row minimum gets them, provided its narrowest window (half the narrower frame) spans at least 191 columns. Below that, every shift is tried. The argument is in `src/prefilter.rs`; `matcher::tests` checks that results equal a full search.
+
+## Scan rules
+
+- Exact duplicates (identical signatures) and near duplicates (same size, at least 90% of informative rows identical at the same height) collapse onto the first name.
+- Joins come from bodies cut at each pair's own fixed bars, and need at least 12 matching rows. `plan` needs only 3, but a folder has many unrelated pairs. Weaker matches are listed and not acted on.
+- Containment comes from whole frames, because a shot flush with its container's edge would otherwise be swallowed as a fixed bar. It needs 12 rows, 95% matched, and the inner shot's columns inside the outer's. A contained shot leaves the graph. If it joins a shot its container neither joins nor contains, it is reported as ambiguous.
+- Groups are connected components of the accepted joins. Each component is laid out along a spanning tree, and every two shots whose rows overlap in that layout must pass the evidence rule at their implied offset. Otherwise the group is ambiguous and is not joined. A consistent group's reported order and joins come from `plan` on that group.
+
 ## Reference pair
 
 `tests/fixtures/reference/{top,bottom}.png` (1975x1872 and 1987x1557, RGBA, sRGB, 72 dpi). Correct join: bottom at dy=943, dx=-13 (bottom column c lies on top column c-13). 876 of the 929 overlap rows are identical in RGB; the rest are a "↓ 25 lines" badge in the last 52 rows of the top image and one hover underline at overlap row 692. Output is 1988x2500.
