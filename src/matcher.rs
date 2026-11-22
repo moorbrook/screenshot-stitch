@@ -1,7 +1,9 @@
 use crate::{Frame, NoOverlap};
 use anyhow::Result;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
+use std::ops::Range;
 
 const BASE: u64 = 0x100_0000_01b3;
 
@@ -72,38 +74,121 @@ impl Edge {
 // Index both directions in a single scan. A negative vertical displacement
 // is the reverse edge. Each matching nonconstant row casts one vote.
 fn pair(a: &Rows, b: &Rows) -> Result<[Edge; 2]> {
-    let mut best = [Edge::default(); 2];
     let common = a.width.min(b.width);
     let min_width = common.div_ceil(2).max(2);
     if common < min_width || a.height < 3 || b.height < 3 {
-        return Ok(best);
+        return Ok([Edge::default(); 2]);
     }
     let mut powers = vec![(1u64, 0u64); common + 1];
     for i in 1..=common {
         let (p, o) = powers[i - 1];
         powers[i] = (p.wrapping_mul(BASE), o.wrapping_mul(BASE).wrapping_add(1));
     }
+    let shifts = (a.width - min_width) + (b.width - min_width) + 1;
+    let offset = i64::try_from(b.width - min_width)?;
+    let chunk = shifts.div_ceil(4);
+    (0..shifts)
+        .into_par_iter()
+        .step_by(chunk)
+        .map(|start| scan_offsets(a, b, &powers, offset, start..shifts.min(start + chunk)))
+        .try_reduce(
+            || [Edge::default(); 2],
+            |left, right| {
+                Ok(std::array::from_fn(|i| {
+                    if left[i].rank() >= right[i].rank() {
+                        left[i]
+                    } else {
+                        right[i]
+                    }
+                }))
+            },
+        )
+}
+
+#[derive(Default)]
+struct Bucket {
+    count_a: usize,
+    count_b: usize,
+    head: Option<usize>,
+}
+impl Bucket {
+    // A row shared by both frames that repeats more than 32 times in either
+    // (zebra stripes, a ruled background) fits many shifts, so it neither
+    // votes nor counts as evidence. A short capture with few copies is still
+    // caught by the other frame's count. Bucketed only for rows of `a`, so
+    // `count_b > 0` means both frames hold the row.
+    fn common(&self) -> bool {
+        self.count_b > 0 && (self.count_a > 32 || self.count_b > 32)
+    }
+}
+
+// A row identical to its vertical neighbour is a stationary run (a border
+// column beside blank body, a box edge): any shift of the run matches it,
+// so it carries no position and neither votes nor counts as evidence.
+fn drop_runs(keys: &mut [Option<u64>]) {
+    let mut previous = None;
+    for i in 0..keys.len() {
+        let key = keys[i];
+        if key.is_some() && (key == previous || keys.get(i + 1) == Some(&key)) {
+            keys[i] = None;
+        }
+        previous = key;
+    }
+}
+
+fn scan_offsets(
+    a: &Rows,
+    b: &Rows,
+    powers: &[(u64, u64)],
+    offset: i64,
+    shifts: Range<usize>,
+) -> Result<[Edge; 2]> {
+    let mut best = [Edge::default(); 2];
     let mut votes = vec![0usize; a.height + b.height];
     let mut a_ink = vec![0; a.height + 1];
     let mut b_ink = vec![0; b.height + 1];
-    let mut index = FxHashMap::default();
+    let mut index: FxHashMap<u64, Bucket> = FxHashMap::default();
+    let mut a_keys = Vec::with_capacity(a.height);
+    let mut b_keys = Vec::with_capacity(b.height);
     let mut links = vec![usize::MAX; a.height];
-    for dx in -i64::try_from(b.width - min_width)?..=i64::try_from(a.width - min_width)? {
+    for shift in shifts {
+        let dx = i64::try_from(shift)? - offset;
         let ax = usize::try_from(dx.max(0))?;
         let bx = usize::try_from((-dx).max(0))?;
         let width = (a.width - ax).min(b.width - bx);
         let (power, ones) = powers[width];
         index.clear();
         votes.fill(0);
-        for (y, key) in a.window(ax, width, power, ones).enumerate() {
-            a_ink[y + 1] = a_ink[y] + usize::from(key.is_some());
+        a_keys.clear();
+        b_keys.clear();
+        a_keys.extend(a.window(ax, width, power, ones));
+        b_keys.extend(b.window(bx, width, power, ones));
+        drop_runs(&mut a_keys);
+        drop_runs(&mut b_keys);
+        for (y, key) in a_keys.iter().enumerate() {
             if let Some(key) = key {
-                links[y] = index.insert(key, y).unwrap_or(usize::MAX);
+                let bucket = index.entry(*key).or_default();
+                bucket.count_a += 1;
+                links[y] = bucket.head.replace(y).unwrap_or(usize::MAX);
             }
         }
-        for (y, key) in b.window(bx, width, power, ones).enumerate() {
-            b_ink[y + 1] = b_ink[y] + usize::from(key.is_some());
-            if let Some(mut other) = key.and_then(|k| index.get(&k).copied()) {
+        for key in b_keys.iter().flatten() {
+            if let Some(bucket) = index.get_mut(key) {
+                bucket.count_b += 1;
+            }
+        }
+        for (y, key) in a_keys.iter().enumerate() {
+            let informative = key.is_some_and(|k| !index[&k].common());
+            a_ink[y + 1] = a_ink[y] + usize::from(informative);
+        }
+        for (y, key) in b_keys.iter().enumerate() {
+            let bucket = key.and_then(|k| index.get(&k));
+            let common = bucket.is_some_and(Bucket::common);
+            b_ink[y + 1] = b_ink[y] + usize::from(key.is_some() && !common);
+            if common {
+                continue;
+            }
+            if let Some(mut other) = bucket.and_then(|b| b.head) {
                 while other != usize::MAX {
                     votes[b.height - y + other] += 1;
                     other = links[other];
@@ -198,7 +283,7 @@ pub(super) fn chain(
         return Ok((vec![0], edges));
     }
     let signatures: Vec<_> = frames
-        .iter()
+        .par_iter()
         .map(|f| Rows::new(f, header, footer))
         .collect();
     for a in 0..n {
