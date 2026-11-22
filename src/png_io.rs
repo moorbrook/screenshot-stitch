@@ -62,12 +62,19 @@ pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
 /// # Errors
 /// Reports unsupported dimensions, encoding failures and file write errors.
 pub fn write(path: &Path, frame: &Frame, metadata: &Metadata) -> Result<()> {
+    write_to(File::create(path)?, frame, metadata)
+}
+
+/// Writes into an already opened file, so a caller can open it exclusively.
+/// # Errors
+/// Reports unsupported dimensions, encoding failures and file write errors.
+pub fn write_to(file: File, frame: &Frame, metadata: &Metadata) -> Result<()> {
     let mut info = Info::with_size(frame.width().try_into()?, frame.height().try_into()?);
     info.color_type = ColorType::Rgba;
     info.srgb = metadata.srgb;
     info.icc_profile = metadata.icc.as_deref().map(Cow::Borrowed);
     info.pixel_dims = metadata.dimensions;
-    let mut output = BufWriter::new(File::create(path)?);
+    let mut output = BufWriter::new(file);
     let mut encoder = Encoder::with_info(&mut output, info)?;
     encoder.set_compression(Compression::Fast);
     let mut writer = encoder.write_header()?;

@@ -45,6 +45,10 @@ pub struct Join {
 pub struct Group {
     /// Shots in scroll order.
     pub shots: Vec<String>,
+    /// Their indices in the scanned shots, so a caller can reopen the files
+    /// without going through display names.
+    #[serde(skip)]
+    pub ids: Vec<usize>,
     pub joins: Vec<Join>,
 }
 
@@ -121,9 +125,9 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
                 &sa.body(header..sa.height() - footer),
                 &sb.body(header..sb.height() - footer),
             )?;
-            // Containment needs one shot to fit inside the other.
-            let fits =
-                |x: &Signature, y: &Signature| x.width() <= y.width() && x.height() <= y.height();
+            // Containment needs one shot's rows to fit inside the other's; a
+            // wider inner shot is still listed as possibly contained.
+            let fits = |x: &Signature, y: &Signature| x.height() <= y.height();
             let whole = if fits(sa, sb) || fits(sb, sa) {
                 matcher::pair(&sa.body(0..sa.height()), &sb.body(0..sb.height()))?
             } else {
@@ -199,30 +203,46 @@ fn group(
     edges: &FxHashMap<(usize, usize), Edge>,
     report: &mut Report,
 ) -> Result<()> {
-    match layout(shots, component, edges)? {
-        Err(ambiguous) => report.ambiguous.push(ambiguous),
-        Ok(order) => {
-            let refs: Vec<&Signature> = order.iter().map(|&i| &shots[i].signature).collect();
-            match plan_refs(&refs) {
-                Ok(plan) => {
-                    let ids: Vec<usize> = plan.placements.iter().map(|p| order[p.frame]).collect();
-                    let joins = ids
-                        .windows(2)
-                        .zip(&plan.joins)
-                        .map(|(w, e)| join(shots, w[0], w[1], e))
-                        .collect();
-                    report.groups.push(Group {
-                        shots: names(shots, &ids),
-                        joins,
-                    });
-                }
-                Err(err) => report.unjoinable.push(Ambiguous {
-                    shots: names(shots, &order),
-                    reason: err.to_string(),
-                }),
-            }
+    let order = match layout(shots, component, edges)? {
+        Err(ambiguous) => {
+            report.ambiguous.push(ambiguous);
+            return Ok(());
         }
+        Ok(order) => order,
+    };
+    let refs: Vec<&Signature> = order.iter().map(|&i| &shots[i].signature).collect();
+    let plan = match plan_refs(&refs) {
+        Ok(plan) => plan,
+        Err(err) => {
+            report.unjoinable.push(Ambiguous {
+                shots: names(shots, &order),
+                reason: err.to_string(),
+            });
+            return Ok(());
+        }
+    };
+    let ids: Vec<usize> = plan.placements.iter().map(|p| order[p.frame]).collect();
+    // plan joins on three rows; the scan acts only on joins at its floor.
+    if let Some((w, e)) = ids.windows(2).zip(&plan.joins).find(|(_, e)| !joins(e)) {
+        report.unjoinable.push(Ambiguous {
+            shots: names(shots, &ids),
+            reason: format!(
+                "the join of {} to {} has {} matching rows, under {JOIN_FLOOR}",
+                shots[w[0]].name, shots[w[1]].name, e.score
+            ),
+        });
+        return Ok(());
     }
+    let joins = ids
+        .windows(2)
+        .zip(&plan.joins)
+        .map(|(w, e)| join(shots, w[0], w[1], e))
+        .collect();
+    report.groups.push(Group {
+        shots: names(shots, &ids),
+        ids,
+        joins,
+    });
     Ok(())
 }
 
@@ -302,12 +322,19 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
 }
 
 /// Same size, and nearly every informative row identical at the same height.
+/// Rows that are one colour or equal a vertical neighbour carry no evidence,
+/// as in the matcher: a border column beside blank body matches anything.
 fn near_duplicate(a: &Signature, b: &Signature) -> bool {
-    let width = a.width();
+    let (width, height) = (a.width(), a.height());
+    let telling = |s: &Signature, y: usize| {
+        let row = s.prefix(y, width);
+        let stationary = (y > 0 && s.prefix(y - 1, width) == row)
+            || (y + 1 < height && s.prefix(y + 1, width) == row);
+        !stationary && !s.uniform_prefix(y, width)
+    };
     let (mut same, mut informative) = (0, 0);
-    for y in 0..a.height() {
-        let ink = !a.uniform_prefix(y, width) || !b.uniform_prefix(y, width);
-        if ink {
+    for y in 0..height {
+        if telling(a, y) || telling(b, y) {
             informative += 1;
             same += usize::from(a.prefix(y, width) == b.prefix(y, width));
         }
@@ -452,6 +479,8 @@ fn shared_ancestor(
 /// A folder's PNGs as signatures, and what was skipped.
 pub struct Folder {
     pub shots: Vec<Shot>,
+    /// The path of each shot, in the same order.
+    pub paths: Vec<std::path::PathBuf>,
     /// Files without a `.png` extension.
     pub not_png: usize,
     /// PNGs that could not be read, with the reason.
@@ -488,19 +517,24 @@ pub fn load(dir: &std::path::Path) -> Result<Folder> {
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let signature = crate::png_io::read(path).map(|(frame, _)| Signature::new(&frame));
-            (name, signature)
+            (path, name, signature)
         })
         .collect();
     let mut shots = Vec::new();
+    let mut kept = Vec::new();
     let mut unreadable = Vec::new();
-    for (name, signature) in read {
+    for (path, name, signature) in read {
         match signature {
-            Ok(signature) => shots.push(Shot { name, signature }),
+            Ok(signature) => {
+                shots.push(Shot { name, signature });
+                kept.push(path.clone());
+            }
             Err(err) => unreadable.push((name, format!("{err:#}"))),
         }
     }
     Ok(Folder {
         shots,
+        paths: kept,
         not_png,
         unreadable,
     })

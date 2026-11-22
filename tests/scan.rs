@@ -453,3 +453,76 @@ fn deep_overlaps_with_badges_form_one_group() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn border_rows_do_not_make_near_duplicates() -> Result<()> {
+    // Same size, 95 identical rows of blank body beside a border column,
+    // and five text rows that all differ: the border rows carry no position,
+    // so the shots are not near duplicates.
+    let mut rng = Rng(53);
+    let make = |tint: u8, rng: &mut Rng| {
+        let mut rows = vec![vec![BG; W]; 100];
+        for row in &mut rows {
+            row[2] = [80, 80, 80, 255];
+        }
+        for (i, row) in page(rng, W, 5, tint).into_iter().enumerate() {
+            rows[10 + 20 * i] = row;
+        }
+        rows
+    };
+    let (one, two) = (make(61, &mut rng), make(62, &mut rng));
+    let report = scan(&sorted(vec![shot("b1.png", &one)?, shot("b2.png", &two)?]))?;
+    assert!(
+        report.duplicates.is_empty(),
+        "border rows made near duplicates: {:?}",
+        report.duplicates
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_stitch_writes_each_group_once_outside_the_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let out = tempfile::tempdir()?;
+    let mut rng = Rng(37);
+    let content = page(&mut rng, W, 300, 27);
+    let meta = png_io::Metadata::default();
+    png_io::write(
+        &dir.path().join("one.png"),
+        &frame(&crop(&content, 0, W, 0, H))?,
+        &meta,
+    )?;
+    png_io::write(
+        &dir.path().join("two.png"),
+        &frame(&crop(&content, 0, W, 90, H))?,
+        &meta,
+    )?;
+    let run = |target: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_stitch"))
+            .arg("scan")
+            .arg(dir.path())
+            .arg("--json")
+            .arg("--stitch")
+            .arg(target)
+            .output()
+    };
+    let refused = run(dir.path())?;
+    assert!(!refused.status.success(), "wrote into the scanned folder");
+    let written = run(out.path())?;
+    assert!(
+        written.status.success(),
+        "stitch failed: {}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&written.stdout)?;
+    assert_eq!(
+        json["groups"].as_array().map(Vec::len),
+        Some(1),
+        "one group in JSON"
+    );
+    let image = png_io::read(&out.path().join("one-stitched.png"))?.0;
+    assert_eq!((image.width(), image.height()), (W, 230), "stitched group");
+    let again = run(out.path())?;
+    assert!(!again.status.success(), "overwrote an earlier stitch");
+    Ok(())
+}
