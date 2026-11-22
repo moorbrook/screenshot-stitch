@@ -129,7 +129,9 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
             // Containment needs one shot's rows to fit inside the other's; a
             // wider inner shot is still listed as possibly contained.
             let fits = |x: &Signature, y: &Signature| x.height() <= y.height();
-            let whole = if fits(sa, sb) || fits(sb, sa) {
+            let whole = if header == 0 && footer == 0 {
+                found
+            } else if fits(sa, sb) || fits(sb, sa) {
                 matcher::pair(&sa.body(0..sa.height()), &sb.body(0..sb.height()))?
             } else {
                 [Edge::default(); 4]
@@ -209,8 +211,9 @@ fn group(
             report.ambiguous.push(ambiguous);
             return Ok(());
         }
-        Ok(order) => order,
+        Ok(layout) => layout,
     };
+    let (order, positions) = order;
     let refs: Vec<&Signature> = order.iter().map(|&i| &shots[i].signature).collect();
     let plan = match plan_refs(&refs) {
         Ok(plan) => plan,
@@ -233,6 +236,22 @@ fn group(
             ),
         });
         return Ok(());
+    }
+    // plan derives its own fixed bars over the whole group, which can differ
+    // from each pair's; act only on a plan that places every shot where the
+    // validated layout does.
+    for (w, e) in ids.windows(2).zip(&plan.joins) {
+        let ((py, px), (qy, qx)) = (positions[&w[0]], positions[&w[1]]);
+        if (qy - py, qx - px) != (i64::try_from(e.dy)?, e.dx) {
+            report.unjoinable.push(Ambiguous {
+                shots: names(shots, &ids),
+                reason: format!(
+                    "the group plan places {} at dy={} dx={} after {}, but the pairwise joins place it at dy={} dx={}",
+                    shots[w[1]].name, e.dy, e.dx, shots[w[0]].name, qy - py, qx - px
+                ),
+            });
+            return Ok(());
+        }
     }
     let joins = ids
         .windows(2)
@@ -344,9 +363,12 @@ fn near_duplicate(a: &Signature, b: &Signature) -> bool {
     };
     let (mut same, mut informative) = (0, 0);
     for y in 0..height {
-        if telling(a, &ca, y) || telling(b, &cb, y) {
+        // A row that differs always counts against; an equal row counts
+        // for only if it is informative.
+        let equal = a.same_prefix(y, b, y, width);
+        if !equal || telling(a, &ca, y) || telling(b, &cb, y) {
             informative += 1;
-            same += usize::from(a.same_prefix(y, b, y, width));
+            same += usize::from(equal);
         }
     }
     same >= 3 && same * 100 >= informative * NEAR_PERCENT
@@ -393,11 +415,14 @@ fn components(
 /// shots further apart would fail on a badge at the bottom of the first that
 /// the middle shot covers.) Returns the shots in scroll order, or why they
 /// cannot be one scroll.
+/// Shots in scroll order, and each shot's (row, column) in the layout.
+type Layout = (Vec<usize>, FxHashMap<usize, (i64, i64)>);
+
 fn layout(
     shots: &[Shot],
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
-) -> Result<std::result::Result<Vec<usize>, Ambiguous>> {
+) -> Result<std::result::Result<Layout, Ambiguous>> {
     // Grow a maximum spanning tree of the joins (Prim): each step places the
     // shot with the strongest join to a placed one. Unlike a walk from the
     // first name, the tree does not depend on which shot it starts from when
@@ -411,12 +436,18 @@ fn layout(
                 if at.contains_key(&v) {
                     continue;
                 }
-                let place = if let Some(e) = edges.get(&(u, v)) {
-                    Some((e.score, uy + i64::try_from(e.dy)?, ux + e.dx))
-                } else if let Some(e) = edges.get(&(v, u)) {
-                    Some((e.score, uy - i64::try_from(e.dy)?, ux - e.dx))
-                } else {
-                    None
+                // The stronger of the two directions places v.
+                let down = match edges.get(&(u, v)) {
+                    Some(e) => Some((e.score, uy + i64::try_from(e.dy)?, ux + e.dx)),
+                    None => None,
+                };
+                let up = match edges.get(&(v, u)) {
+                    Some(e) => Some((e.score, uy - i64::try_from(e.dy)?, ux - e.dx)),
+                    None => None,
+                };
+                let place = match (down, up) {
+                    (Some(d), Some(p)) => Some(if p.0 > d.0 { p } else { d }),
+                    (d, p) => d.or(p),
                 };
                 if let Some((score, y, x)) = place
                     && best.is_none_or(|(s, bu, bv, ..)| {
@@ -475,7 +506,8 @@ fn layout(
             }));
         }
     }
-    Ok(Ok(order))
+    let positions = at.into_iter().map(|(i, (y, x, _))| (i, (y, x))).collect();
+    Ok(Ok((order, positions)))
 }
 
 /// The nearest shot on both tree paths to the root.

@@ -609,6 +609,36 @@ fn stripes_and_colliding_rows_do_not_make_near_duplicates() -> Result<()> {
         "stripes: {:?}",
         report.duplicates
     );
+    // The same five text rows over different stripes: differing rows count
+    // against, so these are not near duplicates either.
+    let text = page(&mut rng, W, 5, 65);
+    let over = |phase: u8| {
+        let mut rows: Vec<Vec<Pixel>> = (0..100u8)
+            .map(|y| {
+                let mut row = vec![BG; W];
+                row[2] = if (y + phase).is_multiple_of(2) {
+                    [80, 80, 80, 255]
+                } else {
+                    [90, 90, 90, 255]
+                };
+                row[3] = [phase, 0, 0, 255];
+                row
+            })
+            .collect();
+        for (i, row) in text.iter().enumerate() {
+            rows[10 + 20 * i].clone_from(row);
+        }
+        rows
+    };
+    let report = scan(&sorted(vec![
+        shot("v1.png", &over(0))?,
+        shot("v2.png", &over(1))?,
+    ]))?;
+    assert!(
+        report.duplicates.is_empty(),
+        "different stripes: {:?}",
+        report.duplicates
+    );
     // Three rows per shot differ by deltas [1, -870, 435^2] that collide
     // under the hash base; the rest are blank.
     let collide = |shift: bool| {
@@ -635,5 +665,28 @@ fn stripes_and_colliding_rows_do_not_make_near_duplicates() -> Result<()> {
         "colliding rows: {:?}",
         report.duplicates
     );
+    Ok(())
+}
+
+#[test]
+fn layout_takes_the_stronger_direction_of_a_pair() -> Result<()> {
+    // Page rows 0..20 repeat at 140..160, so the middle shot also places the
+    // top one 20 rows below it, more weakly than the real join above it.
+    let mut rng = Rng(83);
+    let mut content = page(&mut rng, W, 260, 33);
+    let repeat: Vec<_> = content[..20].to_vec();
+    content[140..160].clone_from_slice(&repeat);
+    for (names, label) in [
+        (["a", "b", "c"], "top first"),
+        (["b", "a", "c"], "middle first"),
+    ] {
+        let shots = [0usize, 60, 125]
+            .into_iter()
+            .zip(names)
+            .map(|(y, n)| shot(&format!("{n}.png"), &crop(&content, 0, W, y, 100)))
+            .collect::<Result<Vec<_>>>()?;
+        let report = scan(&sorted(shots))?;
+        assert_eq!(report.groups.len(), 1, "{label}: {report:?}");
+    }
     Ok(())
 }

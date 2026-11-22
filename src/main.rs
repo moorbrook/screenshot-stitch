@@ -187,7 +187,8 @@ fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
     // Encode into a temporary file, then link it to the final name: the link
     // fails if that name exists, so two scans never overwrite each other's
     // output, and a failed encode leaves no partial file under the name.
-    let temp = out.join(format!(".{stem}-stitched.{}.tmp", std::process::id()));
+    // Short, so a long stem cannot push it past a 255-byte name limit.
+    let temp = out.join(format!(".stitch-{}.tmp", std::process::id()));
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
