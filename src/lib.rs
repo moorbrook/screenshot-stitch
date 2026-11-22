@@ -1,8 +1,12 @@
 //! Content-based placement and composition of scrolling screenshots.
 mod matcher;
 pub mod png_io;
+mod signature;
+
+pub use signature::Signature;
 
 use anyhow::{Result, ensure};
+use rayon::prelude::*;
 use std::ops::Range;
 
 /// Input indices on opposite sides of a failed join.
@@ -68,15 +72,19 @@ pub struct Plan {
     pub placements: Vec<Placement>,
 }
 
-fn fixed_rows(frames: &[Frame], limit: usize, bottom: bool) -> usize {
-    let width = frames.iter().map(Frame::width).min().unwrap_or_default();
+fn fixed_rows(frames: &[Signature], limit: usize, bottom: bool) -> usize {
+    let width = frames
+        .iter()
+        .map(Signature::width)
+        .min()
+        .unwrap_or_default();
     let mut ink = false;
     let count = (0..limit)
         .take_while(|&i| {
-            let row = |f: &Frame| if bottom { f.height() - 1 - i } else { i };
-            let first = &frames[0].row(row(&frames[0]))[..width];
-            let equal = frames[1..].iter().all(|f| &f.row(row(f))[..width] == first);
-            ink |= equal && first.iter().any(|p| p != &first[0]);
+            let row = |f: &Signature| if bottom { f.height() - 1 - i } else { i };
+            let first = frames[0].prefix(row(&frames[0]), width);
+            let equal = frames[1..].iter().all(|f| f.prefix(row(f), width) == first);
+            ink |= equal && !frames[0].uniform_prefix(row(&frames[0]), width);
             equal
         })
         .count();
@@ -90,9 +98,9 @@ fn fixed_rows(frames: &[Frame], limit: usize, bottom: bool) -> usize {
             } else {
                 (count - 1, count)
             };
-            f.row(last)[0] != f.row(next)[0]
+            f.pixel(0, last) != f.pixel(0, next)
         });
-    if ink || distinct_band || frames.iter().all(|f| f.width == width) {
+    if ink || distinct_band || frames.iter().all(|f| f.width() == width) {
         count
     } else {
         0
@@ -103,8 +111,20 @@ fn fixed_rows(frames: &[Frame], limit: usize, bottom: bool) -> usize {
 /// # Errors
 /// Refuses disconnected inputs and unrepresentable canvas dimensions.
 pub fn plan(frames: &[Frame]) -> Result<Plan> {
+    let signatures: Vec<_> = frames.par_iter().map(Signature::new).collect();
+    plan_signatures(&signatures)
+}
+
+/// [`plan`] over signatures, which hold everything the planner reads.
+/// # Errors
+/// Refuses disconnected inputs and unrepresentable canvas dimensions.
+pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
     ensure!(!frames.is_empty(), "no input frames");
-    let min_height = frames.iter().map(Frame::height).min().unwrap_or_default();
+    let min_height = frames
+        .iter()
+        .map(Signature::height)
+        .min()
+        .unwrap_or_default();
     let (header, footer) = if frames.len() == 1 {
         (0, 0)
     } else {
@@ -126,7 +146,7 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
         };
         left = left.min(x);
         right = right.max(
-            x.checked_add(i64::try_from(frames[id].width)?)
+            x.checked_add(i64::try_from(frames[id].width())?)
                 .ok_or_else(|| anyhow::anyhow!("canvas width overflow"))?,
         );
         spans.push((id, x, y, start..end));
@@ -153,11 +173,10 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
         .collect::<Result<_>>()?;
     let first = &frames[order[0]];
     let mut counts = rustc_hash::FxHashMap::default();
-    let mut background = first.row(header)[0];
+    let mut background = first.pixel(0, header);
     let mut most = 0;
     for row in header..first.height() - footer {
-        let pixels = first.row(row);
-        for color in [pixels[0], pixels[first.width() - 1]] {
+        for color in [first.pixel(0, row), first.pixel(first.width() - 1, row)] {
             let count = counts.entry(color).or_insert(0usize);
             *count += 1;
             if *count > most {
@@ -167,7 +186,7 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
         }
     }
     Ok(Plan {
-        background,
+        background: background.to_le_bytes(),
         width,
         height: y,
         placements,
