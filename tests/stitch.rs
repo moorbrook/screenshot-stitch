@@ -65,6 +65,7 @@ fn shuffled_crops_rebuild_original() -> Result<()> {
     let bar = |width: usize, color: Pixel| {
         let mut row = vec![bg; width];
         row[2] = color;
+        row[0] = color;
         row
     };
     original[0][..194].copy_from_slice(&bar(194, [1; 4]));
