@@ -1,0 +1,21 @@
+[package]
+name = "screenshot-stitch"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "stitch"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+pedantic = { level = "warn", priority = -1 }
