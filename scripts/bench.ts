@@ -2,16 +2,19 @@
 // each side per round so drift hits both equally.
 // Usage: bun scripts/bench.ts [rounds] [prototype.py]
 // With a prototype path, each round also runs `uv run <prototype> top bottom out`.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 const rounds = Number(process.argv[2] ?? "10");
+if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error(`rounds must be a positive integer, got ${process.argv[2]}`);
 const prototype = process.argv[3];
 const top = join(root, "tests/fixtures/reference/top.png");
 const bottom = join(root, "tests/fixtures/reference/bottom.png");
-const out = join(mkdtempSync(join(tmpdir(), "stitch-bench-")), "out.png");
+const scratch = mkdtempSync(join(tmpdir(), "stitch-bench-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+const out = join(scratch, "out.png");
 const stitch = join(root, "target/release/stitch");
 
 type Phases = Record<string, number>;
