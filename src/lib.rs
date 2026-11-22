@@ -62,6 +62,7 @@ pub struct Placement {
 
 #[derive(Debug)]
 pub struct Plan {
+    background: Pixel,
     pub width: usize,
     pub height: usize,
     pub placements: Vec<Placement>,
@@ -150,7 +151,23 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
             })
         })
         .collect::<Result<_>>()?;
+    let first = &frames[order[0]];
+    let mut counts = rustc_hash::FxHashMap::default();
+    let mut background = first.row(header)[0];
+    let mut most = 0;
+    for row in header..first.height() - footer {
+        let pixels = first.row(row);
+        for color in [pixels[0], pixels[first.width() - 1]] {
+            let count = counts.entry(color).or_insert(0usize);
+            *count += 1;
+            if *count > most {
+                most = *count;
+                background = color;
+            }
+        }
+    }
     Ok(Plan {
+        background,
         width,
         height: y,
         placements,
@@ -160,14 +177,13 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
 /// # Errors
 /// Returns an error if the composed image exceeds available address space.
 pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
-    let background = frames[plan.placements[0].frame].row(0)[0];
     let size = plan
         .width
         .checked_mul(plan.height)
         .ok_or_else(|| anyhow::anyhow!("canvas too large"))?;
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(size)?;
-    pixels.resize(size, background);
+    pixels.resize(size, plan.background);
     for p in &plan.placements {
         let frame = &frames[p.frame];
         for (i, row) in p.rows.clone().enumerate() {
