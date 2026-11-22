@@ -262,7 +262,9 @@ fn scan_offsets(
             }
             // Both frames must contribute content at a scrolling join;
             // otherwise one lies inside the other.
-            let slot = if forward && overlap == b.height {
+            // Equal heights at dy = 0: the narrower frame is the inner one.
+            let a_inside = overlap == a.height && ay == 0 && a.width < b.width;
+            let slot = if forward && overlap == b.height && !a_inside {
                 2
             } else if overlap == a.height && (!forward || ay == 0) {
                 3

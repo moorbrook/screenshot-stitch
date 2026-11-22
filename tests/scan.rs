@@ -524,5 +524,116 @@ fn cli_stitch_writes_each_group_once_outside_the_folder() -> Result<()> {
     assert_eq!((image.width(), image.height()), (W, 230), "stitched group");
     let again = run(out.path())?;
     assert!(!again.status.success(), "overwrote an earlier stitch");
+    let left: Vec<_> = std::fs::read_dir(out.path())?
+        .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_>>()?;
+    assert_eq!(
+        left,
+        ["one-stitched.png"],
+        "files left in the output folder"
+    );
+    Ok(())
+}
+
+#[test]
+fn layout_does_not_depend_on_which_name_sorts_first() -> Result<()> {
+    // Page rows 80..100 repeat at 120..140, so the top and bottom shots also
+    // match 20 rows at a wrong offset. The real joins match 40.
+    let mut rng = Rng(71);
+    let mut content = page(&mut rng, W, 260, 29);
+    let repeat: Vec<_> = content[80..100].to_vec();
+    content[120..140].clone_from_slice(&repeat);
+    for (names, label) in [
+        (["a", "b", "c"], "top first"),
+        (["b", "a", "c"], "middle first"),
+    ] {
+        let shots = [0usize, 60, 120]
+            .into_iter()
+            .zip(names)
+            .map(|(y, n)| shot(&format!("{n}.png"), &crop(&content, 0, W, y, 100)))
+            .collect::<Result<Vec<_>>>()?;
+        let report = scan(&sorted(shots))?;
+        assert_eq!(report.groups.len(), 1, "{label}: {report:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_equal_height_crop_is_contained_whichever_sorts_first() -> Result<()> {
+    let mut rng = Rng(73);
+    let content = page(&mut rng, W, 200, 31);
+    let wide = crop(&content, 0, W, 0, H);
+    let narrow = crop(&content, 50, 300, 0, H);
+    let report = scan(&sorted(vec![
+        shot("a-narrow.png", &narrow)?,
+        shot("b-wide.png", &wide)?,
+    ]))?;
+    let contained: Vec<_> = report
+        .contained
+        .iter()
+        .map(|c| (c.inner.as_str(), c.outer.as_str(), c.dy, c.dx))
+        .collect();
+    assert_eq!(
+        contained,
+        [("a-narrow.png", "b-wide.png", 0, 50)],
+        "crop: {report:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn stripes_and_colliding_rows_do_not_make_near_duplicates() -> Result<()> {
+    let mut rng = Rng(79);
+    // Alternating stripes repeat without touching; five text rows differ.
+    let striped = |tint: u8, rng: &mut Rng| {
+        let mut rows: Vec<Vec<Pixel>> = (0..100)
+            .map(|y| {
+                let mut row = vec![BG; W];
+                row[2] = if y % 2 == 0 {
+                    [80, 80, 80, 255]
+                } else {
+                    [90, 90, 90, 255]
+                };
+                row
+            })
+            .collect();
+        for (i, row) in page(rng, W, 5, tint).into_iter().enumerate() {
+            rows[10 + 20 * i] = row;
+        }
+        rows
+    };
+    let (one, two) = (striped(63, &mut rng), striped(64, &mut rng));
+    let report = scan(&sorted(vec![shot("s1.png", &one)?, shot("s2.png", &two)?]))?;
+    assert!(
+        report.duplicates.is_empty(),
+        "stripes: {:?}",
+        report.duplicates
+    );
+    // Three rows per shot differ by deltas [1, -870, 435^2] that collide
+    // under the hash base; the rest are blank.
+    let collide = |shift: bool| {
+        let mut rows = vec![vec![BG; W]; 30];
+        for (y, k) in [(5, 0u32), (15, 1), (25, 2)] {
+            let base = [0xFF00_1000 + 64 * k, 0xFF00_5000, 0xFF00_7000];
+            let values = if shift {
+                [base[0] + 1, base[1] - 870, base[2] + 189_225]
+            } else {
+                base
+            };
+            for (x, v) in values.into_iter().enumerate() {
+                rows[y][x] = v.to_le_bytes();
+            }
+        }
+        rows
+    };
+    let report = scan(&sorted(vec![
+        shot("h1.png", &collide(false))?,
+        shot("h2.png", &collide(true))?,
+    ]))?;
+    assert!(
+        report.duplicates.is_empty(),
+        "colliding rows: {:?}",
+        report.duplicates
+    );
     Ok(())
 }
