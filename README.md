@@ -55,7 +55,7 @@ The usual causes are:
 
 `stitch` would rather refuse than guess. Blank rows are not counted as evidence, because they fit any offset. Nor is a row identical to the row above or below it (a box edge beside an empty area), or a row that both shots hold and that repeats more than 32 times in either one (stripes, a ruled background).
 
-Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows, but a longer overlap removes the doubt.
+Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows. Include some distinctive content in the overlap, such as a line that appears only once, to settle it.
 
 ## Scanning a folder
 
@@ -72,7 +72,7 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
 - **Ambiguous shots:** a shot with two different continuations, or a group in which two neighbouring shots disagree where they overlap. These are not joined.
 - **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
-- **Weak matches and possible containments:** too little evidence to act on. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
+- **Weak matches and possible containments:** too little evidence to act on, or a shot that matches inside another but extends past its sides. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
 - **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read.
 
 Example:
@@ -87,7 +87,7 @@ group 1: 2 shots
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
 
-Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept.
+Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There is one known exception: when near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names, and so can the groups.
 
 `scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
 
