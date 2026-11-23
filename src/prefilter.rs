@@ -33,11 +33,16 @@ pub const SPAN: usize = W + K - 1;
 /// Rows per parallel task.
 const BLOCK: usize = 64;
 
-/// Selected strips of one frame: `(hash, column, rows)` for each strip some
-/// row selects, sorted by hash then column, with how many rows select it.
+/// Selected strips of one frame. Each distinct strip hash, ascending, is
+/// stored once in `hashes`; its `(column, rows)` entries, ascending by
+/// column with how many rows select that strip there, are
+/// `columns[ends[k - 1]..ends[k]]`. A periodic row selects one hash at
+/// many columns, so the hash is not repeated per column.
 #[derive(Debug, Default)]
 pub struct Fingerprints {
-    picks: Vec<(u64, u32, u32)>,
+    hashes: Vec<u64>,
+    ends: Vec<u32>,
+    columns: Vec<(u32, u32)>,
 }
 
 impl Fingerprints {
@@ -69,14 +74,23 @@ impl Fingerprints {
 
     /// Groups sorted `(hash, column)` picks, one per row that made them.
     fn from_sorted(picks: &[(u64, u32)]) -> Self {
-        let picks = picks
-            .chunk_by(|p, q| p == q)
-            .map(|run| {
-                let (hash, x) = run[0];
-                (hash, x, u32::try_from(run.len()).unwrap_or(u32::MAX))
-            })
-            .collect();
-        Self { picks }
+        let mut out = Self::default();
+        for same_hash in picks.chunk_by(|p, q| p.0 == q.0) {
+            out.hashes.push(same_hash[0].0);
+            for run in same_hash.chunk_by(|p, q| p.1 == q.1) {
+                let rows = u32::try_from(run.len()).unwrap_or(u32::MAX);
+                out.columns.push((run[0].1, rows));
+            }
+            out.ends
+                .push(u32::try_from(out.columns.len()).unwrap_or(u32::MAX));
+        }
+        out
+    }
+
+    /// The `(column, rows)` entries of the `k`th hash.
+    fn columns_of(&self, k: usize) -> &[(u32, u32)] {
+        let start = k.checked_sub(1).map_or(0, |p| self.ends[p] as usize);
+        &self.columns[start..self.ends[k] as usize]
     }
 }
 
@@ -209,7 +223,7 @@ fn shifts<const SPAN: usize>(
     if a_width.min(b_width).div_ceil(2) < SPAN {
         return None;
     }
-    if a.picks.is_empty() || b.picks.is_empty() {
+    if a.hashes.is_empty() || b.hashes.is_empty() {
         return Some(Vec::new());
     }
     // Merge-join the two hash-sorted pick lists, counting votes per shift.
@@ -217,30 +231,27 @@ fn shifts<const SPAN: usize>(
     // every column with every other, so storing one vote per pair could
     // reach gigabytes, and a width-sized array costs width per pair.
     let mut votes: FxHashMap<i64, u64> = FxHashMap::default();
-    let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
     let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
+    while i < a.hashes.len() && j < b.hashes.len() {
         // Gallop past unmatched hashes: one step when the lists interleave,
         // a logarithmic search when a short list meets a long one.
-        let (ha, hb) = (a[i].0, b[j].0);
+        let (ha, hb) = (a.hashes[i], b.hashes[j]);
         if ha < hb {
-            i = gallop(a, i, hb);
+            i = gallop(&a.hashes, i, hb);
             continue;
         }
         if hb < ha {
-            j = gallop(b, j, ha);
+            j = gallop(&b.hashes, j, ha);
             continue;
         }
-        let here = run_of(a, i, ha);
-        let there = run_of(b, j, ha);
-        for &(_, xa, _) in &a[i..here] {
-            for &(_, xb, rows_b) in &b[j..there] {
+        for &(xa, _) in a.columns_of(i) {
+            for &(xb, rows_b) in b.columns_of(j) {
                 // Each b row selecting this strip at xb adds at most one
                 // distinct matched row at this shift.
                 *votes.entry(i64::from(xa) - i64::from(xb)).or_insert(0) += u64::from(rows_b);
             }
         }
-        (i, j) = (here, there);
+        (i, j) = (i + 1, j + 1);
     }
     let mut shifts: Vec<i64> = votes
         .into_iter()
@@ -253,24 +264,15 @@ fn shifts<const SPAN: usize>(
 
 /// First index at or after `start` whose hash is at least `hash`, found by
 /// doubling steps and then a binary search inside the last step.
-fn gallop(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
+fn gallop(hashes: &[u64], start: usize, hash: u64) -> usize {
     let mut step = 1;
     let mut low = start;
-    while low + step < picks.len() && picks[low + step].0 < hash {
+    while low + step < hashes.len() && hashes[low + step] < hash {
         low += step;
         step *= 2;
     }
-    let high = (low + step + 1).min(picks.len());
-    low + picks[low..high].partition_point(|p| p.0 < hash)
-}
-
-/// End of the run of picks from `start` whose hash is `hash`.
-fn run_of(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
-    start
-        + picks[start..]
-            .iter()
-            .take_while(|&&(h, _, _)| h == hash)
-            .count()
+    let high = (low + step + 1).min(hashes.len());
+    low + hashes[low..high].partition_point(|&h| h < hash)
 }
 
 /// Exhaustive checks of the claim at small K and W: every row of up to seven
