@@ -41,7 +41,7 @@ const BLOCK: usize = 64;
 #[derive(Debug, Default)]
 pub struct Fingerprints {
     hashes: Vec<u64>,
-    ends: Vec<u32>,
+    ends: Vec<usize>,
     columns: Vec<(u32, u32)>,
 }
 
@@ -81,16 +81,15 @@ impl Fingerprints {
                 let rows = u32::try_from(run.len()).unwrap_or(u32::MAX);
                 out.columns.push((run[0].1, rows));
             }
-            out.ends
-                .push(u32::try_from(out.columns.len()).unwrap_or(u32::MAX));
+            out.ends.push(out.columns.len());
         }
         out
     }
 
     /// The `(column, rows)` entries of the `k`th hash.
     fn columns_of(&self, k: usize) -> &[(u32, u32)] {
-        let start = k.checked_sub(1).map_or(0, |p| self.ends[p] as usize);
-        &self.columns[start..self.ends[k] as usize]
+        let start = k.checked_sub(1).map_or(0, |p| self.ends[p]);
+        &self.columns[start..self.ends[k]]
     }
 }
 
