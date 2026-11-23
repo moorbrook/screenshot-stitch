@@ -23,11 +23,11 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 - Take every shot at the same zoom.
 - Give 8-bit RGB or RGBA PNGs.
-- Make sure each shot shares several lines of text with the next one. As a guide, share twelve or more lines; blank rows don't count. At least 80% of the countable rows in the overlap must match, and two shots must share at least half the narrower one's width.
+- Make sure each shot shares several lines of text with the next one. As a guide, share twelve or more lines; blank rows don't count. In each of the two shots, at least 80% of the countable rows in the overlap must match, and the shots must share at least half the narrower one's width and at least two columns.
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
-A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a bar whose outermost row changes (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
+A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
 
 Where two shots overlap, the lower shot takes over whole output rows from its top edge down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
 
