@@ -15,10 +15,9 @@
 //! result. Hash collisions only add votes. A row identical to all its
 //! neighbours is left out here too: every window of it equals a neighbour's
 //! inside any body of three or more rows, so the matcher never counts it.
-use crate::Frame;
 use crate::signature::BASE;
+use crate::{Frame, Pixel};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
 /// Columns per strip.
@@ -30,18 +29,24 @@ pub const SPAN: usize = W + K - 1;
 /// Rows per parallel task.
 const BLOCK: usize = 64;
 
-/// Selected strips of one frame: for each strip hash, the columns where some
-/// row selects it and how many rows do.
+/// Selected strips of one frame: `(hash, column, rows)` for each strip some
+/// row selects, sorted by hash then column, with how many rows select it,
+/// and the width of the frame, which bounds every column.
 #[derive(Debug, Default)]
 pub struct Fingerprints {
-    by_hash: FxHashMap<u64, Vec<(u32, u32)>>,
+    width: usize,
+    picks: Vec<(u64, u32, u32)>,
 }
 
 impl Fingerprints {
     #[must_use]
     pub fn new(frame: &Frame) -> Self {
+        Self::build::<K, W, Poly<K>>(frame)
+    }
+
+    fn build<const K: usize, const W: usize, H: StripHash>(frame: &Frame) -> Self {
         let (width, height) = (frame.width(), frame.height());
-        if width < SPAN {
+        if width < W + K - 1 {
             return Self::default();
         }
         let mut picks: Vec<(u64, u32)> = (0..height.div_ceil(BLOCK))
@@ -49,7 +54,7 @@ impl Fingerprints {
             .flat_map_iter(|block| {
                 let rows = block * BLOCK..height.min((block + 1) * BLOCK);
                 let mut out = Vec::new();
-                let mut scratch = Scratch::new(width);
+                let mut scratch = Scratch::<K, W, H>::new(width);
                 for y in rows {
                     scratch.row(frame, y, &mut out);
                 }
@@ -57,29 +62,71 @@ impl Fingerprints {
             })
             .collect();
         picks.par_sort_unstable();
-        let mut by_hash: FxHashMap<u64, Vec<(u32, u32)>> = FxHashMap::default();
-        for run in picks.chunk_by(|p, q| p == q) {
-            let (hash, x) = run[0];
-            let rows = u32::try_from(run.len()).unwrap_or(u32::MAX);
-            by_hash.entry(hash).or_default().push((x, rows));
-        }
-        Self { by_hash }
+        Self::from_sorted(&picks, width)
+    }
+
+    /// Groups sorted `(hash, column)` picks, one per row that made them, of a
+    /// frame `width` wide.
+    fn from_sorted(picks: &[(u64, u32)], width: usize) -> Self {
+        let picks = picks
+            .chunk_by(|p, q| p == q)
+            .map(|run| {
+                let (hash, x) = run[0];
+                (hash, x, u32::try_from(run.len()).unwrap_or(u32::MAX))
+            })
+            .collect();
+        Self { width, picks }
     }
 }
 
-/// Per-thread buffers for one row at a time.
-struct Scratch {
-    power: u64,
-    prefix: Vec<u64>,
-    hashes: Vec<u64>,
-    window: VecDeque<usize>,
+/// Hashes of the K-column strips of one row at a time. `strip` is called
+/// only for a strip with a colour change and must not return `u64::MAX`,
+/// which marks a strip without one. The polynomial hash returns it with
+/// probability 2^-64; that strip is then never selected.
+trait StripHash {
+    fn new(width: usize) -> Self;
+    fn row(&mut self, row: &[Pixel]);
+    fn strip(&self, x: usize) -> u64;
 }
 
-impl Scratch {
+/// Polynomial hash of each strip from the row's prefix hashes.
+struct Poly<const K: usize> {
+    power: u64,
+    prefix: Vec<u64>,
+}
+
+impl<const K: usize> StripHash for Poly<K> {
     fn new(width: usize) -> Self {
         Self {
             power: (0..K).fold(1u64, |p, _| p.wrapping_mul(BASE)),
             prefix: vec![0; width + 1],
+        }
+    }
+
+    fn row(&mut self, row: &[Pixel]) {
+        for (x, pixel) in row.iter().enumerate() {
+            self.prefix[x + 1] = self.prefix[x]
+                .wrapping_mul(BASE)
+                .wrapping_add(u64::from(u32::from_le_bytes(*pixel)));
+        }
+    }
+
+    fn strip(&self, x: usize) -> u64 {
+        self.prefix[x + K].wrapping_sub(self.prefix[x].wrapping_mul(self.power))
+    }
+}
+
+/// Per-thread buffers for one row at a time.
+struct Scratch<const K: usize, const W: usize, H> {
+    hasher: H,
+    hashes: Vec<u64>,
+    window: VecDeque<usize>,
+}
+
+impl<const K: usize, const W: usize, H: StripHash> Scratch<K, W, H> {
+    fn new(width: usize) -> Self {
+        Self {
+            hasher: H::new(width),
             hashes: vec![u64::MAX; width - K + 1],
             window: VecDeque::with_capacity(W),
         }
@@ -97,11 +144,7 @@ impl Scratch {
         if above.unwrap_or(true) && below.unwrap_or(true) && (above.is_some() || below.is_some()) {
             return;
         }
-        for (x, pixel) in row.iter().enumerate() {
-            self.prefix[x + 1] = self.prefix[x]
-                .wrapping_mul(BASE)
-                .wrapping_add(u64::from(u32::from_le_bytes(*pixel)));
-        }
+        self.hasher.row(row);
         // A strip [x, x + K) has a colour change iff the nearest change at or
         // after x + 1 lies before x + K. Walk right to left over every
         // column, so changes in the last K - 1 columns are seen too.
@@ -114,7 +157,7 @@ impl Scratch {
                 continue;
             };
             *slot = if change < x + K {
-                self.prefix[x + K].wrapping_sub(self.prefix[x].wrapping_mul(self.power))
+                self.hasher.strip(x)
             } else {
                 u64::MAX
             };
@@ -153,37 +196,53 @@ pub fn candidate_shifts(
     b: &Fingerprints,
     b_width: usize,
 ) -> Option<Vec<i64>> {
+    shifts::<SPAN>(a, a_width, b, b_width)
+}
+
+fn shifts<const SPAN: usize>(
+    a: &Fingerprints,
+    a_width: usize,
+    b: &Fingerprints,
+    b_width: usize,
+) -> Option<Vec<i64>> {
     if a_width.min(b_width).div_ceil(2) < SPAN {
         return None;
     }
-    let (small, large, flip) = if a.by_hash.len() <= b.by_hash.len() {
-        (a, b, false)
-    } else {
-        (b, a, true)
-    };
-    let mut votes: FxHashMap<i64, u64> = FxHashMap::default();
-    for (hash, here) in &small.by_hash {
-        let Some(there) = large.by_hash.get(hash) else {
-            continue;
-        };
-        for &(xs, rows_s) in here {
-            for &(xl, rows_l) in there {
+    // Merge-join the two hash-sorted pick lists and count each shift's
+    // votes in a dense array: slot dx + b.width for -b.width < dx < a.width,
+    // since every pick lies inside its own frame. No hash map and no sort.
+    let mut votes = vec![0u64; a.width + b.width];
+    let base = b.width;
+    let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let hash = a[i].0.min(b[j].0);
+        let here = run_of(a, i, hash);
+        let there = run_of(b, j, hash);
+        for &(_, xa, _) in &a[i..here] {
+            for &(_, xb, rows_b) in &b[j..there] {
                 // Each b row selecting this strip at xb adds at most one
                 // distinct matched row at this shift.
-                let (xa, xb, rows_b) = if flip {
-                    (xl, xs, rows_s)
-                } else {
-                    (xs, xl, rows_l)
-                };
-                *votes.entry(i64::from(xa) - i64::from(xb)).or_insert(0) += u64::from(rows_b);
+                votes[xa as usize + base - xb as usize] += u64::from(rows_b);
             }
         }
+        (i, j) = (here, there);
     }
-    let mut shifts: Vec<i64> = votes
-        .into_iter()
-        .filter(|&(_, v)| v >= 3)
-        .map(|(dx, _)| dx)
+    let base = i64::try_from(base).unwrap_or(i64::MAX);
+    let shifts: Vec<i64> = (0i64..)
+        .zip(&votes)
+        .filter(|&(_, &v)| v >= 3)
+        .map(|(slot, _)| slot - base)
         .collect();
-    shifts.sort_unstable();
     Some(shifts)
+}
+
+/// End of the run of picks from `start` whose hash is `hash` (`start` itself
+/// when that pick's hash differs).
+fn run_of(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
+    start
+        + picks[start..]
+            .iter()
+            .take_while(|&&(h, _, _)| h == hash)
+            .count()
 }
