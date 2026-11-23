@@ -27,9 +27,9 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
-A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. The header is taken from the first shot in scroll order, and the footer from the last.
+A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a bar whose outermost row changes (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
 
-Where two shots overlap, the lower shot's pixels are used. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
+Where two shots overlap, the lower shot takes over whole output rows from its top edge down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
 
 The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
 
@@ -53,7 +53,7 @@ The usual causes are:
 - two shots from different pages;
 - shots taken at different zoom levels.
 
-`stitch` would rather refuse than guess. Blank rows, rows that repeat down the page (stripes, ruled backgrounds) and rows that match their neighbours (a box edge beside an empty area) are not counted as evidence, because they fit almost any offset.
+`stitch` would rather refuse than guess. Blank rows are not counted as evidence, because they fit any offset. Nor is a row identical to the row above or below it (a box edge beside an empty area), or a row that both shots hold and that repeats more than 32 times in either one (stripes, a ruled background).
 
 Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows, but a longer overlap removes the doubt.
 
@@ -71,7 +71,7 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto the first name.
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
 - **Ambiguous shots:** a shot with two different continuations, or a group in which two neighbouring shots disagree where they overlap. These are not joined.
-- **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, or places a shot somewhere other than the pairwise joins do. These are not joined.
+- **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
 - **Weak matches and possible containments:** too little evidence to act on. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
 - **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read.
 
