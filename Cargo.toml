@@ -23,6 +23,9 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
