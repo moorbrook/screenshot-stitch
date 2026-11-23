@@ -432,7 +432,8 @@ mod bounded {
 
     /// Every pair of sorted three-pick lists over hashes 0..3 and columns
     /// 0..4, one pick per row: if all three of b's picks meet one of a's with
-    /// the same hash at shift dx, dx gets three votes.
+    /// the same hash at shift dx, dx gets three votes, and no other shift is
+    /// returned.
     #[test]
     fn three_matched_rows_vote() {
         const SPAN: usize = 2;
@@ -452,22 +453,22 @@ mod bounded {
             for b in &lists {
                 let fb = Fingerprints::from_sorted(b, WIDTH);
                 let found = shifts::<SPAN>(&fa, WIDTH, &fb, WIDTH).unwrap_or_default();
-                for dx in -3..=3 {
-                    let matched = b
-                        .iter()
-                        .filter(|&&(h, xb)| {
-                            a.iter()
-                                .any(|&(g, xa)| g == h && i64::from(xa) - i64::from(xb) == dx)
-                        })
-                        .count();
-                    if matched == 3 {
-                        voted += 1;
-                        assert!(
-                            found.contains(&dx),
-                            "three matched rows did not vote: a={a:?} b={b:?} dx={dx}"
-                        );
-                    }
-                }
+                // A b pick meets at most one distinct a pick at a given shift,
+                // so its match count is its vote count: exactly the shifts
+                // with three matches must come back, in ascending order.
+                let expected: Vec<i64> = (-3..=3)
+                    .filter(|&dx| {
+                        b.iter()
+                            .filter(|&&(h, xb)| {
+                                a.iter()
+                                    .any(|&(g, xa)| g == h && i64::from(xa) - i64::from(xb) == dx)
+                            })
+                            .count()
+                            >= 3
+                    })
+                    .collect();
+                voted += expected.len();
+                assert_eq!(found, expected, "shifts with three votes: a={a:?} b={b:?}");
             }
         }
         assert!(voted > 1_000, "too few voting cases: {voted}");
