@@ -217,8 +217,10 @@ fn shifts<const SPAN: usize>(
     // Merge-join the two hash-sorted pick lists and count each shift's
     // votes in a dense array: slot dx + b.width for -b.width < dx < a.width,
     // since every pick lies inside its own frame. No hash map and no sort.
-    let mut votes = vec![0u64; a.width + b.width];
-    let base = b.width;
+    // Allocated at the first shared hash, so pairs that share none do no
+    // work in proportion to their width.
+    let mut votes: Vec<u64> = Vec::new();
+    let (span, base) = (a.width + b.width, b.width);
     let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -232,6 +234,9 @@ fn shifts<const SPAN: usize>(
         if hb < ha {
             j = gallop(b, j, ha);
             continue;
+        }
+        if votes.is_empty() {
+            votes = vec![0; span];
         }
         let here = run_of(a, i, ha);
         let there = run_of(b, j, ha);
