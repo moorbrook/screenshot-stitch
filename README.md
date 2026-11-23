@@ -29,7 +29,7 @@ The shots may differ in width, and may be shifted sideways relative to each othe
 
 A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes within the columns all shots share (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
 
-Where two shots overlap, the lower shot takes over whole output rows from its top edge down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
+Where two shots overlap, the lower shot takes over whole output rows from below its fixed header down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
 
 The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
 
