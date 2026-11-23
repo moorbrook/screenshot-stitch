@@ -33,11 +33,9 @@ pub const SPAN: usize = W + K - 1;
 const BLOCK: usize = 64;
 
 /// Selected strips of one frame: `(hash, column, rows)` for each strip some
-/// row selects, sorted by hash then column, with how many rows select it,
-/// and the width of the frame, which bounds every column.
+/// row selects, sorted by hash then column, with how many rows select it.
 #[derive(Debug, Default)]
 pub struct Fingerprints {
-    width: usize,
     picks: Vec<(u64, u32, u32)>,
 }
 
@@ -65,12 +63,11 @@ impl Fingerprints {
             })
             .collect();
         picks.par_sort_unstable();
-        Self::from_sorted(&picks, width)
+        Self::from_sorted(&picks)
     }
 
-    /// Groups sorted `(hash, column)` picks, one per row that made them, of a
-    /// frame `width` wide.
-    fn from_sorted(picks: &[(u64, u32)], width: usize) -> Self {
+    /// Groups sorted `(hash, column)` picks, one per row that made them.
+    fn from_sorted(picks: &[(u64, u32)]) -> Self {
         let picks = picks
             .chunk_by(|p, q| p == q)
             .map(|run| {
@@ -78,7 +75,7 @@ impl Fingerprints {
                 (hash, x, u32::try_from(run.len()).unwrap_or(u32::MAX))
             })
             .collect();
-        Self { width, picks }
+        Self { picks }
     }
 }
 
@@ -214,13 +211,10 @@ fn shifts<const SPAN: usize>(
     if a.picks.is_empty() || b.picks.is_empty() {
         return Some(Vec::new());
     }
-    // Merge-join the two hash-sorted pick lists and count each shift's
-    // votes in a dense array: slot dx + b.width for -b.width < dx < a.width,
-    // since every pick lies inside its own frame. No hash map and no sort.
-    // Allocated at the first shared hash, so pairs that share none do no
-    // work in proportion to their width.
-    let mut votes: Vec<u64> = Vec::new();
-    let (span, base) = (a.width + b.width, b.width);
+    // Merge-join the two hash-sorted pick lists into (shift, rows) votes,
+    // then sum each shift's votes after sorting: work in proportion to the
+    // shared picks, never to the frames' widths.
+    let mut votes: Vec<(i64, u64)> = Vec::new();
     let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -235,25 +229,22 @@ fn shifts<const SPAN: usize>(
             j = gallop(b, j, ha);
             continue;
         }
-        if votes.is_empty() {
-            votes = vec![0; span];
-        }
         let here = run_of(a, i, ha);
         let there = run_of(b, j, ha);
         for &(_, xa, _) in &a[i..here] {
             for &(_, xb, rows_b) in &b[j..there] {
                 // Each b row selecting this strip at xb adds at most one
                 // distinct matched row at this shift.
-                votes[xa as usize + base - xb as usize] += u64::from(rows_b);
+                votes.push((i64::from(xa) - i64::from(xb), u64::from(rows_b)));
             }
         }
         (i, j) = (here, there);
     }
-    let base = i64::try_from(base).unwrap_or(i64::MAX);
-    let shifts: Vec<i64> = (0i64..)
-        .zip(&votes)
-        .filter(|&(_, &v)| v >= 3)
-        .map(|(slot, _)| slot - base)
+    votes.sort_unstable_by_key(|&(dx, _)| dx);
+    let shifts: Vec<i64> = votes
+        .chunk_by(|p, q| p.0 == q.0)
+        .filter(|run| run.iter().map(|&(_, rows)| rows).sum::<u64>() >= 3)
+        .map(|run| run[0].0)
         .collect();
     Some(shifts)
 }
@@ -449,9 +440,9 @@ mod bounded {
         }
         let mut voted = 0;
         for a in &lists {
-            let fa = Fingerprints::from_sorted(a, WIDTH);
+            let fa = Fingerprints::from_sorted(a);
             for b in &lists {
-                let fb = Fingerprints::from_sorted(b, WIDTH);
+                let fb = Fingerprints::from_sorted(b);
                 let found = shifts::<SPAN>(&fa, WIDTH, &fb, WIDTH).unwrap_or_default();
                 // A b pick meets at most one distinct a pick at a given shift,
                 // so its match count is its vote count: exactly the shifts
