@@ -1,45 +1,135 @@
 # screenshot-stitch
 
-Joins overlapping screenshots of one scrolling view into a single long image, finding the order and overlap from the pixels.
+`stitch` joins overlapping screenshots of one scrolling view, such as terminal output, an agent transcript or a long web page, into one tall PNG. It works out the order and the overlap from the pixels, so the shots can be given in any order under any names. `stitch scan` looks through a folder and reports which shots belong together.
+
+## Install
+
+Build with a current stable Rust toolchain (edition 2024):
 
 ```sh
-cargo build --release --locked
-target/release/stitch -o out.png shot1.png shot2.png
+cargo build --release --locked        # binary at target/release/stitch
+cargo install --path . --locked       # or install it into ~/.cargo/bin
 ```
 
-Supply 8-bit RGB or RGBA PNGs in any order. Keep the same zoom and include several rows of shared text in each adjacent pair. The output retains the first input file’s PNG colour profile and physical pixel dimensions when present.
+## Stitching shots
 
-Use `--timings` to print decode, match, compose and encode times. The encoder uses the `png` crate’s Fast setting (fdeflate). The reference pair produces a 1988 × 2500 RGBA PNG of 1,900,226 bytes.
+```sh
+stitch -o page.png shot3.png shot1.png shot2.png
+```
+
+The output is the whole scroll from top to bottom. To get a good join:
+
+- Take every shot at the same zoom.
+- Give 8-bit RGB or RGBA PNGs.
+- Make sure each shot shares several lines of text with the next one. Twelve or more lines is safe, and blank rows don't count.
+
+The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
+
+A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. The header is taken from the first shot in scroll order, and the footer from the last.
+
+Where two shots overlap, the lower shot's pixels are used. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
+
+The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
+
+`--timings` prints the time spent decoding, matching, composing and encoding.
+
+### When stitch refuses
+
+If the shots do not form one continuous scroll, `stitch` writes nothing, exits with status 1 and names the pair it could not join:
+
+```text
+Error: cannot join a.png and b.png
+
+Caused by:
+    no confirmed overlap chain (inputs 1 and 2)
+```
+
+The usual causes are:
+
+- an overlap too short to be sure of;
+- a gap between two shots;
+- two shots from different pages;
+- shots taken at different zoom levels.
+
+`stitch` would rather refuse than guess. Blank rows, rows that repeat down the page (stripes, ruled backgrounds) and rows that match their neighbours (a box edge beside an empty area) are not counted as evidence, because they fit almost any offset.
+
+Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows, but a longer overlap removes the doubt.
 
 ## Scanning a folder
 
 ```sh
-target/release/stitch scan a sample screenshots folder          # report only
-target/release/stitch scan a sample screenshots folder --json   # the same report as JSON
-target/release/stitch scan a sample screenshots folder --stitch ~/stitched
+stitch scan ~/Desktop                    # print a report; writes nothing
+stitch scan ~/Desktop --json             # the same report as JSON
+stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 ```
 
-`scan` reads every PNG directly in the folder and reports which shots form one scroll. For each group it lists the shots in order, and each join's dy, dx and matching rows. It also lists:
+`scan` reads every PNG directly inside the folder; it does not look in subfolders. It reports:
 
-- exact and near duplicates, which are collapsed onto the first name;
-- shots contained in another, such as a stitched output beside its inputs;
-- ambiguous shots, such as one with two different continuations;
-- weak matches and possible containments, which are listed but not acted on;
-- skipped files, as a count of non-PNG files and a list of unreadable PNGs.
+- **Groups:** shots that join into one scroll, listed in scroll order with each join's offset and how many rows matched.
+- **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto the first name.
+- **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
+- **Ambiguous shots:** a shot with two different continuations, or a group whose shots disagree where they overlap. These are not joined.
+- **Weak matches and possible containments:** too little evidence to act on. They are listed so you can check them.
+- **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read.
 
-Membership comes from content only; file names only order the output.
+Example:
 
-Scanning `a sample screenshots folder` on the Apple M5 Pro takes 0.62 s ± 0.03 s (hyperfine, 10 warm runs, release build). That folder holds 98 PNGs (175 MP, all 4,753 pairs compared) and 144 other files. Loading takes about 120 ms and matching about 455 ms.
+```text
+$ stitch scan shots
+shots: 2 PNGs, 1 groups (skipped 0 non-PNG files, 0 unreadable)
+group 1: 2 shots
+  top.png
+  bottom.png (dy=943 dx=-13, 539 of 562 informative rows match)
+```
 
-By default `scan` writes nothing. `--stitch <dir>` writes one `<first shot>-stitched.png` per group into that folder. It refuses the scanned folder unless `--into-scanned-dir` is given, and it never overwrites a file. The scan decodes each file once and keeps only its row signatures. `--stitch` decodes a group's files a second time, because the scan kept no pixels.
+Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
+
+Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept.
+
+`scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
+
+A folder scan accepts a join only when at least 12 rows match, while `stitch` with named files accepts 3. That is because a folder holds many unrelated pairs, and some will match a few rows by chance.
 
 ## Speed
 
-Reference pair on an Apple M5 Pro (15 cores), release build, warm, 10 alternated rounds of one run per side:
+Speed is the point of the project, and every change must keep or improve these numbers. They were measured on an Apple M5 Pro (15 cores), with a warm release build.
 
-| | median wall time |
+| Task | Median wall time |
 |---|---|
-| `stitch` | 39.5 ms (decode 10.4, match 14.5, compose 0.7, encode 10.4 ms) |
-| uv/NumPy prototype | 7.58 s (7.4 s when first measured) |
+| Reference pair, `stitch` | 39.5 ms (decode 10.4, match 14.5, compose 0.7, encode 10.4 ms) |
+| Reference pair, the original uv/NumPy prototype | 7.58 s |
+| `stitch scan a sample screenshots folder`: 98 PNGs, 175 MP, 4,753 pairs | 0.62 s ± 0.03 s (load about 120 ms, match about 455 ms) |
 
-That is about 190 times faster. Reproduce with `cargo build --release --locked && bun scripts/bench.ts 10 <prototype.py>`. The prototype argument is optional; leave it out to time `stitch` alone. Every change must keep or improve these numbers.
+For the pair, the two tools ran in 10 alternated rounds of one run each, so `stitch` is about 190 times faster. The scan was timed with hyperfine, over 10 warm runs.
+
+To repeat the pair timing:
+
+```sh
+cargo build --release --locked
+bun scripts/bench.ts 10 [prototype.py]
+```
+
+The prototype argument is optional; leave it out to time `stitch` alone.
+
+The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitches to a 1988 × 2500 RGBA PNG of 1,900,226 bytes. The encoder uses the `png` crate's Fast setting (fdeflate).
+
+## How it works
+
+- **Signatures.** Each shot is decoded once into polynomial prefix hashes of its rows. From these, any row's hash over any range of columns takes constant time, and the pixels can be dropped.
+- **Fixed bars.** Rows that are the same at the top or bottom of every shot are set aside as the header or footer.
+- **Shortlist.** Winnowed fingerprints of 128-column strips shortlist the horizontal shifts worth trying. Tests check that the shortlist never changes a result compared with trying every shift.
+- **Pair matching.** At each candidate shift, matching row hashes vote for a vertical offset. A placement needs at least 3 matching rows, and at least 80% of the countable rows on each side must match.
+- **Ordering.** The order is the chain of placements with the most matching rows in total.
+- **Scan groups.** A scan joins pairs into groups, lays each group out, and checks every two shots that overlap in the layout against each other before trusting the group.
+
+The full rules are in `CLAUDE.md`.
+
+## Development
+
+```sh
+cargo nextest run --locked
+cargo clippy --all-targets --locked -- -D warnings
+cargo fmt --check
+```
+
+Test fixtures are synthetic images built in the tests, plus the reference pair. Scripts are TypeScript run with `bun`.
