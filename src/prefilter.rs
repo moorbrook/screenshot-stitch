@@ -211,6 +211,9 @@ fn shifts<const SPAN: usize>(
     if a_width.min(b_width).div_ceil(2) < SPAN {
         return None;
     }
+    if a.picks.is_empty() || b.picks.is_empty() {
+        return Some(Vec::new());
+    }
     // Merge-join the two hash-sorted pick lists and count each shift's
     // votes in a dense array: slot dx + b.width for -b.width < dx < a.width,
     // since every pick lies inside its own frame. No hash map and no sort.
@@ -219,9 +222,19 @@ fn shifts<const SPAN: usize>(
     let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
-        let hash = a[i].0.min(b[j].0);
-        let here = run_of(a, i, hash);
-        let there = run_of(b, j, hash);
+        // Gallop past unmatched hashes: one step when the lists interleave,
+        // a logarithmic search when a short list meets a long one.
+        let (ha, hb) = (a[i].0, b[j].0);
+        if ha < hb {
+            i = gallop(a, i, hb);
+            continue;
+        }
+        if hb < ha {
+            j = gallop(b, j, ha);
+            continue;
+        }
+        let here = run_of(a, i, ha);
+        let there = run_of(b, j, ha);
         for &(_, xa, _) in &a[i..here] {
             for &(_, xb, rows_b) in &b[j..there] {
                 // Each b row selecting this strip at xb adds at most one
@@ -240,8 +253,20 @@ fn shifts<const SPAN: usize>(
     Some(shifts)
 }
 
-/// End of the run of picks from `start` whose hash is `hash` (`start` itself
-/// when that pick's hash differs).
+/// First index at or after `start` whose hash is at least `hash`, found by
+/// doubling steps and then a binary search inside the last step.
+fn gallop(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
+    let mut step = 1;
+    let mut low = start;
+    while low + step < picks.len() && picks[low + step].0 < hash {
+        low += step;
+        step *= 2;
+    }
+    let high = (low + step + 1).min(picks.len());
+    low + picks[low..high].partition_point(|p| p.0 < hash)
+}
+
+/// End of the run of picks from `start` whose hash is `hash`.
 fn run_of(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
     start
         + picks[start..]
@@ -357,8 +382,19 @@ mod bounded {
                                     let pa = &all[&wa][i].1;
                                     checked += 1;
                                     assert!(
-                                        pb.iter().any(|&(h, xb)| pa.iter().any(|&(g, xa)| g == h
-                                            && i64::from(xa) - i64::from(xb) == dx)),
+                                        // The common pick must be a strip inside the
+                                        // span in both rows, so a colliding hash
+                                        // elsewhere cannot stand in for it.
+                                        pb.iter().any(|&(h, xb)| {
+                                            let xb = xb as usize;
+                                            (sb..=sb + len - K).contains(&xb)
+                                                && pa.iter().any(|&(g, xa)| {
+                                                    g == h
+                                                        && i64::from(xa)
+                                                            - i64::try_from(xb).unwrap_or(0)
+                                                            == dx
+                                                })
+                                        }),
                                         "a shared span lost its common pick: K={K} W={W} \
                                          a={:?} b={rb:?} span a[{sa}..] b[{sb}..] len {len}",
                                         all[&wa][i].0
