@@ -30,7 +30,7 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 - Exact duplicates (identical signatures) and near duplicates (same size, at least 90% of informative rows identical at the same height) collapse onto the first name.
 - Joins come from bodies cut at each pair's own fixed bars, and need at least 12 matching rows. `plan` needs only 3, but a folder has many unrelated pairs. Weaker matches are listed and not acted on.
 - Containment comes from whole frames, because a shot flush with its container's edge would otherwise be swallowed as a fixed bar. It needs 12 rows, 95% matched, and the inner shot's columns inside the outer's. A contained shot leaves the graph. If it joins a shot its container neither joins nor contains, it is reported as ambiguous.
-- Groups are connected components of the accepted joins. Each component is laid out along a spanning tree, and every two shots whose rows overlap in that layout must pass the evidence rule at their implied offset. Otherwise the group is ambiguous and is not joined. A consistent group's reported order and joins come from `plan` on that group.
+- Groups are connected components of the accepted joins. Each component is laid out along a spanning tree, and each shot must pass the evidence rule against the next one in scroll order at the offset the layout implies. Otherwise the group is ambiguous and is not joined. Shots that are not scroll-order neighbours are not compared (see kata 74p2). A consistent group's reported order and joins come from `plan` on that group.
 
 ## Reference pair
 
