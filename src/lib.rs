@@ -310,6 +310,7 @@ mod proofs {
         let mut rows = 0usize;
         for p in &placements {
             let (w, h) = sizes[p.frame];
+            assert_eq!(p.y, rows, "placement does not start where the last ended");
             assert!(
                 p.rows.start <= p.rows.end && p.rows.end <= h,
                 "rows outside the frame"
@@ -325,7 +326,11 @@ mod proofs {
             rows += p.rows.len();
         }
         assert_eq!(rows, height, "placements do not tile the canvas height");
-        kani::cover!(placements.iter().any(|p| p.x > 0), "a frame shifted right");
+        if N == 1 {
+            kani::cover!(!placements.is_empty(), "one frame placed");
+        } else {
+            kani::cover!(placements.iter().any(|p| p.x > 0), "a frame shifted right");
+        }
     }
 
     #[kani::proof]
