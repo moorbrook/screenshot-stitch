@@ -159,45 +159,13 @@ pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
     ensure!(!frames.is_empty(), "no input frames");
     let (header, footer) = fixed_header_footer(frames);
     let (order, edges) = matcher::chain(frames, header, footer)?;
-    let mut x = 0i64;
-    let mut y = 0usize;
-    let mut left = 0;
-    let mut right = 0;
-    let mut spans = Vec::new();
-    for (i, &id) in order.iter().enumerate() {
-        let start = if i == 0 { 0 } else { header };
-        let end = if let Some(&next) = order.get(i + 1) {
-            header + edges[id][next].dy
-        } else {
-            frames[id].height()
-        };
-        left = left.min(x);
-        right = right.max(
-            x.checked_add(i64::try_from(frames[id].width())?)
-                .ok_or_else(|| anyhow::anyhow!("canvas width overflow"))?,
-        );
-        spans.push((id, x, y, start..end));
-        y = y
-            .checked_add(end - start)
-            .ok_or_else(|| anyhow::anyhow!("canvas height overflow"))?;
-        if let Some(&next) = order.get(i + 1) {
-            x = x
-                .checked_add(edges[id][next].dx)
-                .ok_or_else(|| anyhow::anyhow!("canvas offset overflow"))?;
-        }
-    }
-    let width = usize::try_from(right.abs_diff(left))?;
-    let placements = spans
-        .into_iter()
-        .map(|(frame, x, y, rows)| {
-            Ok(Placement {
-                frame,
-                x: usize::try_from(x.abs_diff(left))?,
-                y,
-                rows,
-            })
-        })
-        .collect::<Result<_>>()?;
+    let sizes: Vec<(usize, usize)> = frames.iter().map(|f| (f.width(), f.height())).collect();
+    let steps: Vec<(usize, i64)> = order
+        .windows(2)
+        .map(|w| (edges[w[0]][w[1]].dy, edges[w[0]][w[1]].dx))
+        .collect();
+    let (width, height, placements) =
+        place(&sizes, &order, &steps, header).map_err(anyhow::Error::msg)?;
     let joins = order.windows(2).map(|w| edges[w[0]][w[1]]).collect();
     let first = &frames[order[0]];
     Ok(Plan {
@@ -206,9 +174,70 @@ pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
             first.pixel(x, y)
         }),
         width,
-        height: y,
+        height,
         placements,
     })
+}
+
+/// Canvas width, height and placements for the frames of `sizes` (width,
+/// height) taken in `order`, where `steps[i]` is the (dy, dx) of frame
+/// `order[i + 1]` in the scrolling body of `order[i]`. Header rows are kept
+/// only from the first frame; each later frame starts below its header, and
+/// each frame but the last ends where the next one starts.
+///
+/// Every placement it returns lies inside the canvas and inside its frame,
+/// so [`compose`] indexes in bounds (`proofs::place_fits_the_canvas`). It
+/// returns a plain message rather than an anyhow error, whose construction
+/// Kani 0.68 cannot compile.
+fn place(
+    sizes: &[(usize, usize)],
+    order: &[usize],
+    steps: &[(usize, i64)],
+    header: usize,
+) -> std::result::Result<(usize, usize, Vec<Placement>), &'static str> {
+    if order.is_empty() || steps.len() + 1 != order.len() {
+        return Err("no join between each pair of placed frames");
+    }
+    let mut x = 0i64;
+    let mut y = 0usize;
+    let mut left = 0;
+    let mut right = 0;
+    let mut spans = Vec::with_capacity(order.len());
+    for (i, &id) in order.iter().enumerate() {
+        let &(width, height) = sizes.get(id).ok_or("frame out of range")?;
+        let start = if i == 0 { 0 } else { header };
+        let end = match steps.get(i) {
+            Some(&(dy, _)) => header.checked_add(dy),
+            None => Some(height),
+        }
+        .filter(|&end| start <= end && end <= height)
+        .ok_or("join outside its frame's rows")?;
+        left = left.min(x);
+        right = right.max(
+            i64::try_from(width)
+                .ok()
+                .and_then(|w| x.checked_add(w))
+                .ok_or("canvas width overflow")?,
+        );
+        spans.push((id, x, y, start..end));
+        y = y.checked_add(end - start).ok_or("canvas height overflow")?;
+        if let Some(&(_, dx)) = steps.get(i) {
+            x = x.checked_add(dx).ok_or("canvas offset overflow")?;
+        }
+    }
+    let width = usize::try_from(right.abs_diff(left)).map_err(|_| "canvas too wide")?;
+    let placements = spans
+        .into_iter()
+        .map(|(frame, x, y, rows)| {
+            Ok(Placement {
+                frame,
+                x: usize::try_from(x.abs_diff(left)).map_err(|_| "canvas too wide")?,
+                y,
+                rows,
+            })
+        })
+        .collect::<std::result::Result<_, &'static str>>()?;
+    Ok((width, y, placements))
 }
 
 /// The commonest colour on the left and right edges of the scrolling rows
@@ -248,4 +277,72 @@ pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
         }
     }
     Frame::new(plan.width, pixels)
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::place;
+
+    /// For N frames of any size, joined in order by any (dy, dx), with any
+    /// header (full integer ranges), `place` either refuses or returns
+    /// placements that lie inside their frames and the canvas and cover its
+    /// height exactly. The order is fixed, because a symbolic frame count
+    /// exhausts CBMC's memory; each frame's size is independently symbolic,
+    /// so only the out-of-range-id branch goes unchecked.
+    ///
+    /// `compose` then indexes in bounds: it allocates `width * height`
+    /// (checked) and copies row i of a placement to `(y + i) * width + x`,
+    /// `w` wide, so with `y + rows <= height` and `x + w <= width` the last
+    /// copy ends at most at `height * width`. That step is argued here, not
+    /// model-checked: symbolic 64-bit products exhaust CBMC's memory.
+    fn place_fits_the_canvas<const N: usize>() {
+        let sizes: [(usize, usize); N] = std::array::from_fn(|_| {
+            let (w, h): (usize, usize) = (kani::any(), kani::any());
+            kani::assume(w > 0 && h > 0);
+            (w, h)
+        });
+        let order: [usize; N] = std::array::from_fn(|i| i);
+        let steps: Vec<(usize, i64)> = (1..N).map(|_| (kani::any(), kani::any())).collect();
+        let header: usize = kani::any();
+        let Ok((width, height, placements)) = place(&sizes, &order, &steps, header) else {
+            return;
+        };
+        let mut rows = 0usize;
+        for p in &placements {
+            let (w, h) = sizes[p.frame];
+            assert!(
+                p.rows.start <= p.rows.end && p.rows.end <= h,
+                "rows outside the frame"
+            );
+            assert!(
+                p.x.checked_add(w).is_some_and(|r| r <= width),
+                "past the canvas width"
+            );
+            assert!(
+                p.y.checked_add(p.rows.len()).is_some_and(|b| b <= height),
+                "past the canvas height"
+            );
+            rows += p.rows.len();
+        }
+        assert_eq!(rows, height, "placements do not tile the canvas height");
+        kani::cover!(placements.iter().any(|p| p.x > 0), "a frame shifted right");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn place_one_frame() {
+        place_fits_the_canvas::<1>();
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn place_two_frames() {
+        place_fits_the_canvas::<2>();
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn place_three_frames() {
+        place_fits_the_canvas::<3>();
+    }
 }
