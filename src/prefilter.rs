@@ -21,6 +21,7 @@
 use crate::signature::BASE;
 use crate::{Frame, Pixel};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
 /// Columns per strip.
@@ -211,10 +212,11 @@ fn shifts<const SPAN: usize>(
     if a.picks.is_empty() || b.picks.is_empty() {
         return Some(Vec::new());
     }
-    // Merge-join the two hash-sorted pick lists into (shift, rows) votes,
-    // then sum each shift's votes after sorting: work in proportion to the
-    // shared picks, never to the frames' widths.
-    let mut votes: Vec<(i64, u64)> = Vec::new();
+    // Merge-join the two hash-sorted pick lists, counting votes per shift.
+    // The map holds one entry per voted shift: a periodic row can pair
+    // every column with every other, so storing one vote per pair could
+    // reach gigabytes, and a width-sized array costs width per pair.
+    let mut votes: FxHashMap<i64, u64> = FxHashMap::default();
     let (a, b) = (a.picks.as_slice(), b.picks.as_slice());
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
@@ -235,17 +237,17 @@ fn shifts<const SPAN: usize>(
             for &(_, xb, rows_b) in &b[j..there] {
                 // Each b row selecting this strip at xb adds at most one
                 // distinct matched row at this shift.
-                votes.push((i64::from(xa) - i64::from(xb), u64::from(rows_b)));
+                *votes.entry(i64::from(xa) - i64::from(xb)).or_insert(0) += u64::from(rows_b);
             }
         }
         (i, j) = (here, there);
     }
-    votes.sort_unstable_by_key(|&(dx, _)| dx);
-    let shifts: Vec<i64> = votes
-        .chunk_by(|p, q| p.0 == q.0)
-        .filter(|run| run.iter().map(|&(_, rows)| rows).sum::<u64>() >= 3)
-        .map(|run| run[0].0)
+    let mut shifts: Vec<i64> = votes
+        .into_iter()
+        .filter(|&(_, v)| v >= 3)
+        .map(|(dx, _)| dx)
         .collect();
+    shifts.sort_unstable();
     Some(shifts)
 }
 
