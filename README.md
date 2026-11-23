@@ -27,7 +27,7 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
-A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
+A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes within the columns all shots share (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
 
 Where two shots overlap, the lower shot takes over whole output rows from its top edge down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
 
@@ -87,7 +87,7 @@ group 1: 2 shots
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
 
-Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There is one known exception: when near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names, and so can the groups.
+Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There are two known exceptions. When near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names. When two joins score exactly the same, the names break the tie. Either can change which groups are accepted.
 
 `scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
 
