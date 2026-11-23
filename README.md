@@ -11,6 +11,8 @@ cargo build --release --locked        # binary at target/release/stitch
 cargo install --path . --locked       # or install it into ~/.cargo/bin
 ```
 
+The examples below call `stitch`, which needs `~/.cargo/bin` on your `PATH`. With only the build step, run `target/release/stitch` instead.
+
 ## Stitching shots
 
 ```sh
@@ -21,7 +23,7 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 - Take every shot at the same zoom.
 - Give 8-bit RGB or RGBA PNGs.
-- Make sure each shot shares several lines of text with the next one. Twelve or more lines is safe, and blank rows don't count.
+- Make sure each shot shares several lines of text with the next one. As a guide, share twelve or more lines; blank rows don't count. At least 80% of the countable rows in the overlap must match, and two shots must share at least half the narrower one's width.
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
@@ -68,8 +70,9 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Groups:** shots that join into one scroll, listed in scroll order with each join's offset and how many rows matched.
 - **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto the first name.
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
-- **Ambiguous shots:** a shot with two different continuations, or a group whose shots disagree where they overlap. These are not joined.
-- **Weak matches and possible containments:** too little evidence to act on. They are listed so you can check them.
+- **Ambiguous shots:** a shot with two different continuations, or a group in which two neighbouring shots disagree where they overlap. These are not joined.
+- **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, or places a shot somewhere other than the pairwise joins do. These are not joined.
+- **Weak matches and possible containments:** too little evidence to act on. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
 - **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read.
 
 Example:
@@ -106,10 +109,10 @@ To repeat the pair timing:
 
 ```sh
 cargo build --release --locked
-bun scripts/bench.ts 10 [prototype.py]
+bun scripts/bench.ts 10
 ```
 
-The prototype argument is optional; leave it out to time `stitch` alone.
+To compare against the prototype, add its path after the round count, as in `bun scripts/bench.ts 10 path/to/prototype.py`.
 
 The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitches to a 1988 × 2500 RGBA PNG of 1,900,226 bytes. The encoder uses the `png` crate's Fast setting (fdeflate).
 
@@ -120,7 +123,7 @@ The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitch
 - **Shortlist.** Winnowed fingerprints of 128-column strips shortlist the horizontal shifts worth trying. Tests check that the shortlist never changes a result compared with trying every shift.
 - **Pair matching.** At each candidate shift, matching row hashes vote for a vertical offset. A placement needs at least 3 matching rows, and at least 80% of the countable rows on each side must match.
 - **Ordering.** The order is the chain of placements with the most matching rows in total.
-- **Scan groups.** A scan joins pairs into groups, lays each group out, and checks every two shots that overlap in the layout against each other before trusting the group.
+- **Scan groups.** A scan joins pairs into groups, lays each group out along its strongest joins, and checks each shot against the next one in scroll order at the offset the layout implies. The final stitch plan must place every shot where the layout does.
 
 The full rules are in `CLAUDE.md`.
 
