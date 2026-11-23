@@ -15,6 +15,9 @@
 //! result. Hash collisions only add votes. A row identical to all its
 //! neighbours is left out here too: every window of it equals a neighbour's
 //! inside any body of three or more rows, so the matcher never counts it.
+//!
+//! The `bounded` tests check the selection and the vote count exhaustively
+//! on this code at small K and W (see CLAUDE.md, Prefilter).
 use crate::signature::BASE;
 use crate::{Frame, Pixel};
 use rayon::prelude::*;
@@ -245,4 +248,187 @@ fn run_of(picks: &[(u64, u32, u32)], start: usize, hash: u64) -> usize {
             .iter()
             .take_while(|&&(h, _, _)| h == hash)
             .count()
+}
+
+/// Exhaustive checks of the claim at small K and W: every row of up to seven
+/// pixels in three colours, every placement of a shared span. Kani handled
+/// only 4-pixel rows before CBMC needed more than 8 GB, and at that size it
+/// checks no more than enumeration does.
+#[cfg(test)]
+mod bounded {
+    use super::{Fingerprints, Poly, Scratch, StripHash, shifts};
+    use crate::{Frame, Pixel};
+    use rustc_hash::FxHashMap;
+
+    /// A hash that collides often, which exercises the leftmost-smallest tie
+    /// rule. The claim holds for any hash of a strip's pixels.
+    struct Sum<const K: usize> {
+        row: Vec<Pixel>,
+    }
+
+    impl<const K: usize> StripHash for Sum<K> {
+        fn new(_: usize) -> Self {
+            Self { row: Vec::new() }
+        }
+        fn row(&mut self, row: &[Pixel]) {
+            self.row = row.to_vec();
+        }
+        fn strip(&self, x: usize) -> u64 {
+            self.row[x..x + K].iter().map(|p| u64::from(p[0])).sum()
+        }
+    }
+
+    /// Every row of one width with its picks.
+    type Picked = Vec<(Vec<Pixel>, Vec<(u64, u32)>)>;
+
+    const COLOURS: u8 = 3;
+    const MAX_WIDTH: usize = 7;
+
+    /// Every row of `width` pixels in `COLOURS` colours.
+    fn rows(width: usize) -> Vec<Vec<Pixel>> {
+        let mut out = vec![Vec::new()];
+        for _ in 0..width {
+            out = out
+                .into_iter()
+                .flat_map(|row| {
+                    (0..COLOURS).map(move |c| {
+                        let mut next = row.clone();
+                        next.push([c, 0, 0, 255]);
+                        next
+                    })
+                })
+                .collect();
+        }
+        out
+    }
+
+    /// The production selection code on a one-row frame.
+    fn picks<const K: usize, const W: usize, H: StripHash>(row: &[Pixel]) -> Vec<(u64, u32)> {
+        let frame = Frame {
+            width: row.len(),
+            pixels: row.to_vec(),
+        };
+        let mut out = Vec::new();
+        Scratch::<K, W, H>::new(row.len()).row(&frame, 0, &mut out);
+        out
+    }
+
+    /// Rows that hold identical pixels over a shared span of at least
+    /// W + K - 1 columns with a colour change select the same strip, at
+    /// positions exactly as far apart as the span's starts. Returns how many
+    /// (row pair, placement) cases it checked.
+    fn shared_spans_are_selected<const K: usize, const W: usize, H: StripHash>() -> usize {
+        let span = W + K - 1;
+        let widths: Vec<usize> = (span..=MAX_WIDTH).collect();
+        let all: FxHashMap<usize, Picked> = widths
+            .iter()
+            .map(|&w| {
+                let rows = rows(w).into_iter().map(|r| {
+                    let p = picks::<K, W, H>(&r);
+                    (r, p)
+                });
+                (w, rows.collect())
+            })
+            .collect();
+        let mut checked = 0;
+        for &wa in &widths {
+            // Rows of width wa by (start, span pixels), so each b span meets
+            // only the a rows that hold it.
+            let mut holding: FxHashMap<(usize, &[Pixel]), Vec<usize>> = FxHashMap::default();
+            for (i, (row, _)) in all[&wa].iter().enumerate() {
+                for len in span..=wa {
+                    for sa in 0..=wa - len {
+                        holding.entry((sa, &row[sa..sa + len])).or_default().push(i);
+                    }
+                }
+            }
+            for &wb in &widths {
+                for (rb, pb) in &all[&wb] {
+                    for len in span..=wa.min(wb) {
+                        for sb in 0..=wb - len {
+                            let shared = &rb[sb..sb + len];
+                            if shared.windows(2).all(|p| p[0] == p[1]) {
+                                continue;
+                            }
+                            for sa in 0..=wa - len {
+                                let dx =
+                                    i64::try_from(sa).unwrap_or(0) - i64::try_from(sb).unwrap_or(0);
+                                for &i in holding.get(&(sa, shared)).into_iter().flatten() {
+                                    let pa = &all[&wa][i].1;
+                                    checked += 1;
+                                    assert!(
+                                        pb.iter().any(|&(h, xb)| pa.iter().any(|&(g, xa)| g == h
+                                            && i64::from(xa) - i64::from(xb) == dx)),
+                                        "a shared span lost its common pick: K={K} W={W} \
+                                         a={:?} b={rb:?} span a[{sa}..] b[{sb}..] len {len}",
+                                        all[&wa][i].0
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        checked
+    }
+
+    #[test]
+    fn shared_spans_are_selected_in_both_rows() {
+        let counts = [
+            shared_spans_are_selected::<3, 2, Poly<3>>(),
+            shared_spans_are_selected::<3, 2, Sum<3>>(),
+            shared_spans_are_selected::<2, 3, Poly<2>>(),
+            shared_spans_are_selected::<2, 3, Sum<2>>(),
+        ];
+        // Guards against a vacuous run: every configuration checks cases.
+        eprintln!("cases checked: {counts:?}");
+        assert!(
+            counts.iter().all(|&n| n > 100_000),
+            "too few cases: {counts:?}"
+        );
+    }
+
+    /// Every pair of sorted three-pick lists over hashes 0..3 and columns
+    /// 0..4, one pick per row: if all three of b's picks meet one of a's with
+    /// the same hash at shift dx, dx gets three votes.
+    #[test]
+    fn three_matched_rows_vote() {
+        const SPAN: usize = 2;
+        const WIDTH: usize = 2 * SPAN;
+        let values: Vec<(u64, u32)> = (0..3).flat_map(|h| (0..4).map(move |x| (h, x))).collect();
+        let mut lists = Vec::new();
+        for i in 0..values.len() {
+            for j in i..values.len() {
+                for k in j..values.len() {
+                    lists.push([values[i], values[j], values[k]]);
+                }
+            }
+        }
+        let mut voted = 0;
+        for a in &lists {
+            let fa = Fingerprints::from_sorted(a, WIDTH);
+            for b in &lists {
+                let fb = Fingerprints::from_sorted(b, WIDTH);
+                let found = shifts::<SPAN>(&fa, WIDTH, &fb, WIDTH).unwrap_or_default();
+                for dx in -3..=3 {
+                    let matched = b
+                        .iter()
+                        .filter(|&&(h, xb)| {
+                            a.iter()
+                                .any(|&(g, xa)| g == h && i64::from(xa) - i64::from(xb) == dx)
+                        })
+                        .count();
+                    if matched == 3 {
+                        voted += 1;
+                        assert!(
+                            found.contains(&dx),
+                            "three matched rows did not vote: a={a:?} b={b:?} dx={dx}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(voted > 1_000, "too few voting cases: {voted}");
+    }
 }

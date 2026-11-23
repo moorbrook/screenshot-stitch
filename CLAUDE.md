@@ -22,8 +22,9 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 
 ## Prefilter
 
-- Each signature keeps winnowed fingerprints of its rows. Every 128-column strip with a colour change is hashed, and each run of 64 strip starts selects its leftmost smallest hash. Rows identical to a neighbour are skipped.
+- Each signature keeps winnowed fingerprints of its rows. Every 128-column strip with a colour change is hashed, and each run of 64 strip starts selects its leftmost smallest hash. A row equal to every neighbour it has is skipped.
 - `pair()` tries only shifts with at least three fingerprint votes. Every shift at which the matcher can reach its three-row minimum gets them, provided its narrowest window (half the narrower frame) spans at least 191 columns. Below that, every shift is tried. The argument is in `src/prefilter.rs`; `matcher::tests` checks that results equal a full search.
+- The selection and the vote count are generic over strip width, window and hash, so `prefilter::bounded` checks the argument's two steps exhaustively on the production code at small sizes. Every pair of 3-colour rows up to 7 pixels wide that share a span of at least W + K - 1 identical pixels with a colour change selects a common strip at the span's offset (K=3, W=2 and K=2, W=3, with the polynomial hash and with a colliding sum hash). Every pair of three-pick lists with three matches at one shift gives it three votes. Kani was tried here first; CBMC needed more than 8 GB beyond 4-pixel rows. These checks do not cover hash collisions in the matcher's own row comparison, so `matcher::tests` stays the end-to-end check.
 
 ## Scan rules
 
