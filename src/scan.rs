@@ -2,8 +2,9 @@
 //!
 //! Names order the work and pick which copy of a duplicate is kept; they
 //! never decide whether two shots belong together.
+use crate::bars::fixed_header_footer;
 use crate::matcher::{self, Placements};
-use crate::{Edge, Signature, fixed_header_footer, plan_refs};
+use crate::{Edge, Signature, plan_refs};
 use anyhow::Result;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -319,6 +320,17 @@ fn group(
         }
     };
     let ids: Vec<usize> = plan.placements.iter().map(|p| order[p.frame]).collect();
+    // The plan joins bodies, each cut at its own header; from the top of
+    // one shot to the top of the next adds the difference of the headers.
+    let frames: Vec<usize> = plan.placements.iter().map(|p| p.frame).collect();
+    let tops = frames
+        .windows(2)
+        .zip(&plan.joins)
+        .map(|(w, e)| {
+            let (above, below) = (plan.headers[w[0]], plan.headers[w[1]]);
+            Ok(i64::try_from(e.dy + above)? - i64::try_from(below)?)
+        })
+        .collect::<Result<Vec<i64>>>()?;
     // plan joins on three rows; the scan acts only on joins at its floor.
     if let Some((w, e)) = ids.windows(2).zip(&plan.joins).find(|(_, e)| !joins(e)) {
         report.unjoinable.push(Ambiguous {
@@ -333,22 +345,31 @@ fn group(
     // plan derives its own fixed bars over the whole group, which can differ
     // from each pair's; act only on a plan that places every shot where the
     // validated layout does.
-    for (w, e) in ids.windows(2).zip(&plan.joins) {
+    let mut frame_joins = Vec::with_capacity(tops.len());
+    for ((w, e), &dy) in ids.windows(2).zip(&plan.joins).zip(&tops) {
         let ((py, px), (qy, qx)) = (positions[&w[0]], positions[&w[1]]);
-        if (qy - py, qx - px) != (i64::try_from(e.dy)?, e.dx) {
-            report.unjoinable.push(Ambiguous {
-                shots: names(shots, &ids),
-                reason: format!(
-                    "the group plan places {} at dy={} dx={} after {}, but the pairwise joins place it at dy={} dx={}",
-                    shots[w[1]].name, e.dy, e.dx, shots[w[0]].name, qy - py, qx - px
-                ),
-            });
-            return Ok(());
+        match usize::try_from(dy) {
+            Ok(top) if (qy - py, qx - px) == (dy, e.dx) => frame_joins.push(Edge { dy: top, ..*e }),
+            _ => {
+                report.unjoinable.push(Ambiguous {
+                    shots: names(shots, &ids),
+                    reason: format!(
+                        "the group plan places {} at dy={} dx={} after {}, but the pairwise joins place it at dy={} dx={}",
+                        shots[w[1]].name,
+                        dy,
+                        e.dx,
+                        shots[w[0]].name,
+                        qy - py,
+                        qx - px
+                    ),
+                });
+                return Ok(());
+            }
         }
     }
     let joins = ids
         .windows(2)
-        .zip(&plan.joins)
+        .zip(&frame_joins)
         .map(|(w, e)| join(shots, w[0], w[1], e))
         .collect();
     report.groups.push(Group {

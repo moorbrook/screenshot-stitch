@@ -68,6 +68,11 @@ impl Signature {
         self.prefix(y, w) == other.prefix(oy, w)
             && (0..w).all(|x| self.pixel(x, y) == other.pixel(x, oy))
     }
+    /// Hash of row `y` over columns `[x, x + w)`; `power` is `BASE^w`.
+    pub(crate) fn segment(&self, y: usize, x: usize, w: usize, power: u64) -> u64 {
+        let h = self.height;
+        self.sums[(x + w) * h + y].wrapping_sub(self.sums[x * h + y].wrapping_mul(power))
+    }
     /// Hash of row `y` over its first `w` columns.
     pub(crate) fn prefix(&self, y: usize, w: usize) -> u64 {
         self.sums[w * self.height + y]
@@ -104,6 +109,11 @@ pub(crate) struct Body<'a> {
 }
 
 impl Body<'_> {
+    /// Rows of fixed header above the body and of fixed footer below it.
+    pub(crate) fn bars(&self) -> (usize, usize) {
+        (self.start, self.sig.height - self.start - self.height)
+    }
+
     /// Hash of each body row over columns `[x, x + width)`, or `None` where
     /// that window is one colour. `power` is `B^width`, `ones` is `1 + B + ... + B^(width-1)`.
     pub(crate) fn window(

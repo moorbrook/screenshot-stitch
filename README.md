@@ -27,9 +27,9 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
-A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip or a prompt line. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes within the columns all shots share (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
+A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip, a prompt line or a site's top bar. Shots cut out by hand with a region tool may each show a few more or fewer of the bar's rows, and start a few columns further left or right: the bar is found in each shot where it lies, as long as the shots' top (or bottom) edges differ by at most 64 rows. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes within the columns all shots share (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
 
-Where two shots overlap, the lower shot takes over whole output rows from below its fixed header down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows.
+Where two shots overlap, the lower shot takes over whole output rows from below its fixed header down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows. Rows near the top of the lower shot that differ from the shot above, such as a sticky section header that changes from shot to shot, are drawn from the shot above instead, over its columns.
 
 The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
 
@@ -55,7 +55,7 @@ The usual causes are:
 - two shots from different pages;
 - shots taken at different zoom levels.
 
-`stitch` would rather refuse than guess. Blank rows are not counted as evidence, because they fit any offset. Nor is a row identical to the row above or below it (a box edge beside an empty area), or a row that both shots hold and that repeats more than 32 times in either one (stripes, a ruled background).
+`stitch` would rather refuse than guess. Blank rows are not counted as evidence, because they fit any offset. Nor is a row identical to the row above or below it (a box edge beside an empty area), or a row that both shots hold so often that it fits more than 32 offsets: its count in one shot times its count in the other (stripes, a ruled background, a dithered gradient). Two shots that share only such rows are refused.
 
 Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows. Include some distinctive content in the overlap, such as a line that appears only once, to settle it.
 
@@ -127,10 +127,10 @@ The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitch
 ## How it works
 
 - **Signatures.** Each shot is decoded once into polynomial prefix hashes of its rows. From these, any row's hash over any range of columns takes constant time, and the pixels can be dropped.
-- **Fixed bars.** Rows that are the same at the top or bottom of every shot are set aside as the header or footer.
+- **Fixed bars.** Rows that are the same at the top or bottom of every shot, allowing each shot its own crop, are set aside as the header or footer. A sticky header or a fade next to a bar that changes between shots is not counted against a join that many rows confirm.
 - **Shortlist.** Winnowed fingerprints of 128-column strips shortlist the horizontal shifts worth trying. Tests check that the shortlist never changes a result compared with trying every shift.
 - **Pair matching.** At each candidate shift, matching row hashes vote for a vertical offset. A placement needs at least 3 matching rows, and at least 80% of the countable rows on each side must match.
-- **Ordering.** The order is the chain of placements with the most matching rows in total.
+- **Ordering.** The order is the chain of placements with the most matching rows in total. The search stops early when the shots left cannot complete a chain.
 - **Scan groups.** A scan joins pairs into groups, lays each group out along its strongest joins, and checks each shot against the next one in scroll order at the offset the layout implies. The final stitch plan must place every shot where the layout does.
 
 The full rules are in `CLAUDE.md`.
