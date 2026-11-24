@@ -66,9 +66,15 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let c = case(data);
+    let mut c = case(data);
+    let repeated = repeats(&c);
+    if repeated {
+        make_room(&mut c);
+    }
     let mut page = page_of(&c);
-    repeat_passage(&c, &mut page);
+    if repeated {
+        repeat_passage(&c, &mut page);
+    }
     let frames = frames(&c, &page);
     let omit = scan_may_omit(&c, &page);
     let n = frames.len();

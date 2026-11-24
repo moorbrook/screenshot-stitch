@@ -254,23 +254,45 @@ pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
     (width, out)
 }
 
-/// In one case of two, copies a run of rows so that two consecutive shots
-/// show the same passage at the same screen rows, which looks like a fixed
-/// bar to a pairwise comparison (kata 74p2). The page stays one page, so
-/// the documented result is unchanged; only scan targets use this, since a
-/// repeated passage can admit another valid stitch.
+/// Whether this case gets a repeated passage ([`repeat_passage`]): one in
+/// two. Such a case lengthens its last cut, before the page is built, so
+/// that the passage has room.
+pub fn repeats(c: &Case) -> bool {
+    c.cuts.len() >= 2 && Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15).below(2) == 0
+}
+
+/// Lengthens the last cut so that it extends below the one above by at
+/// least their overlap, which leaves room to repeat the overlap at its
+/// bottom. The last cut has no cut below it, so the cuts stay in order.
+pub fn make_room(c: &mut Case) {
+    let n = c.cuts.len();
+    let (a, b) = (c.cuts[n - 2].clone(), &mut c.cuts[n - 1]);
+    let overlap = a.y + a.h - b.y;
+    b.h = b.h.max(a.y + a.h - b.y + overlap);
+}
+
+/// Makes the last two shots show the same passage at the same screen rows
+/// and columns of one edge, so that a pairwise comparison takes it for a
+/// fixed bar covering their whole overlap (kata 74p2): at the bottom, the
+/// overlap copied to the lower shot's last rows; at the top, when the
+/// scroll step leaves room, the upper shot's first rows copied over the
+/// overlap. The copy never overlaps its source, and columns are copied at
+/// the same screen column. The page stays one page, so the documented
+/// result is unchanged; only scan targets use this, since a repeated
+/// passage can admit another stitch.
 pub fn repeat_passage(c: &Case, page: &mut Rows) {
-    let mut rng = Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15);
-    if c.cuts.len() < 2 || rng.below(2) == 0 {
-        return;
-    }
-    let i = rng.below(c.cuts.len() - 1);
-    let (a, b) = (&c.cuts[i], &c.cuts[i + 1]);
-    let room = a.h.min(b.h);
-    let len = 1 + rng.below(room);
-    let at = rng.below(room - len + 1);
-    let passage: Rows = page[a.y + at..a.y + at + len].to_vec();
-    for (k, row) in passage.into_iter().enumerate() {
-        page[b.y + at + k] = row;
+    let n = c.cuts.len();
+    let (a, b) = (&c.cuts[n - 2], &c.cuts[n - 1]);
+    let overlap = a.y + a.h - b.y;
+    let mut rng = Rng(c.seed ^ 0x51ed_270b_27d4_eb2f);
+    let top = overlap <= b.y - a.y && rng.below(2) == 0;
+    let (from, to) = if top { (a.y, b.y) } else { (b.y, b.y + b.h - overlap) };
+    let cols = a.w.min(b.w);
+    // The source rows are the upper shot's first rows or its last (the
+    // overlap), read as the upper shot shows them: screen column x at page
+    // column a.x + x.
+    for k in 0..overlap {
+        let passage: Vec<Pixel> = page[from + k][a.x..a.x + cols].to_vec();
+        page[to + k][b.x..b.x + cols].copy_from_slice(&passage);
     }
 }
