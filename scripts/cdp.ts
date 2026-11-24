@@ -44,10 +44,18 @@ export async function launch(scrollbars: boolean): Promise<Browser> {
   if (typeof tab !== "object" || tab === null || !("webSocketDebuggerUrl" in tab) || typeof tab.webSocketDebuggerUrl !== "string")
     throw new Error("no debugger URL");
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((ok, fail) => {
-    socket.addEventListener("open", ok, { once: true });
-    socket.addEventListener("error", () => fail(new Error("DevTools connection failed")), { once: true });
-  });
+  try {
+    await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("DevTools connection timed out")), COMMAND_MS);
+      socket.addEventListener("open", () => (clearTimeout(timer), ok(undefined)), { once: true });
+      socket.addEventListener("error", () => (clearTimeout(timer), fail(new Error("DevTools connection failed"))), { once: true });
+      socket.addEventListener("close", () => (clearTimeout(timer), fail(new Error("DevTools connection closed"))), { once: true });
+    });
+  } catch (e) {
+    socket.close();
+    close();
+    throw e;
+  }
   let next = 0;
   // Each command settles on its reply, on the socket closing, or after
   // COMMAND_MS, so a lost tab cannot hang a capture.
