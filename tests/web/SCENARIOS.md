@@ -1,6 +1,6 @@
 # Web capture scenarios
 
-Each scenario in `scenarios.json` names its pages in `pages/`. A page builds its content from `?seed=<n>` (default 1), and every element fixed to the window carries `data-fixed`: `header` or `footer` for a bar or widget pinned to the top or bottom edge (shown once in a correct join), `side` for a column or scrollbar pinned to the left or right edge, `banner` for an overlay that a correct join removes (shown only in some shots, so the rows under it appear in another shot), and `modal` for an overlay that dims the page. A sticky element gets `data-fixed` only while it is stuck. A page `<name>-b.html` is `<name>.html` with `VARIANT = 1`, and differs in nothing else.
+Each scenario in `scenarios.json` names its pages in `pages/`. A page builds its content from `?seed=<n>` (default 1), and every element fixed to the window carries `data-fixed`: `header` or `footer` for a bar or widget pinned to the top or bottom edge (shown once in a correct join), `side` for a column or scrollbar pinned to the left or right edge, `banner` for an overlay that a correct join removes (shown only in some shots, so the rows under it appear in another shot), and `modal` for an overlay that dims the page. A sticky element gets `data-fixed` only while it is off its place in the page: stuck to the window, or being pushed out by the end of its container. A page `<name>-b.html` is `<name>.html` with `VARIANT = 1`, and differs in nothing else.
 
 ## Must stitch
 
