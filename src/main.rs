@@ -72,6 +72,15 @@ fn main() -> Result<()> {
 }
 
 fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> Result<()> {
+    ensure!(
+        !output
+            .as_os_str()
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|&b| std::path::is_separator(char::from(b))),
+        "{} names a folder; give a file name",
+        output.display()
+    );
     // The check and the write go through the same resolved folder, so a
     // folder symlink in `output` cannot point the write somewhere unchecked.
     let folder = match output.parent() {
@@ -107,6 +116,10 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let matched = Instant::now();
     let image = compose(&frames, &layout)?;
     let composed = Instant::now();
+    if force {
+        // Again just before replacing: the folder may have changed meanwhile.
+        check_output(output, shots, true)?;
+    }
     png_io::publish(output, force, |file| {
         png_io::write_to(file, &image, &metadata[0])
     })?;

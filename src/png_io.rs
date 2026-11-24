@@ -80,6 +80,19 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
+    let kept = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| replace && m.is_file())
+        .map(|m| m.permissions());
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // A file that replaces another is created with its permissions, so the
+    // encoded image is never readable by more users than the old file was.
+    #[cfg(unix)]
+    if let Some(permissions) = &kept {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(permissions.mode() & 0o7777);
+    }
     // Unique per call, so overlapping writes in one process do not collide,
     // and short, so a long output name cannot push it past a 255-byte limit.
     let (temp, file) = loop {
@@ -88,11 +101,15 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        if path.file_name() == Some(name.as_ref()) {
+        // Compared ignoring case, as a case-insensitive file system would.
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&name))
+        {
             continue;
         }
         let temp = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+        match options.open(&temp) {
             Ok(file) => break (temp, file),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             Err(err) => {
@@ -100,13 +117,10 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
             }
         }
     };
-    let kept = fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| replace && m.is_file())
-        .map(|m| m.permissions());
     let written = write(file)
         .with_context(|| format!("writing {}", temp.display()))
         .and_then(|()| {
+            // Exactly the old permissions, which the umask may have narrowed.
             if let Some(permissions) = kept {
                 fs::set_permissions(&temp, permissions)
                     .with_context(|| format!("setting permissions on {}", temp.display()))?;
@@ -134,12 +148,32 @@ fn link_new(temp: &Path, path: &Path) -> Result<()> {
         Err(err) if err.kind() == ErrorKind::AlreadyExists => {
             Err(anyhow!("{} exists; not overwriting", path.display()))
         }
-        // A file system without hard links (exFAT, FAT): rename after checking
-        // the name is free. A file created in between would be replaced.
-        Err(_) if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
-            fs::rename(temp, path).with_context(|| format!("creating {}", path.display()))
+        // A file system without hard links (exFAT, FAT): create the name
+        // exclusively, which fails if anything has it, a symlink included,
+        // and copy the finished image into it.
+        Err(_) => {
+            let mut out = match OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(out) => out,
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    return Err(anyhow!("{} exists; not overwriting", path.display()));
+                }
+                Err(err) => {
+                    return Err(
+                        anyhow::Error::new(err).context(format!("creating {}", path.display()))
+                    );
+                }
+            };
+            let copied = File::open(temp)
+                .and_then(|mut source| std::io::copy(&mut source, &mut out))
+                .and_then(|_| out.flush());
+            if let Err(err) = copied {
+                // This call created the file, so removing it deletes nothing
+                // of anyone else's; the copy error is the one to report.
+                let _ = fs::remove_file(path);
+                return Err(anyhow::Error::new(err).context(format!("writing {}", path.display())));
+            }
+            Ok(())
         }
-        Err(err) => Err(anyhow::Error::new(err).context(format!("creating {}", path.display()))),
     }
 }
 

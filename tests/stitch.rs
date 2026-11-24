@@ -406,6 +406,31 @@ fn existing_output_is_kept_unless_forced() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn output_with_a_trailing_slash_is_refused() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let out = format!("{}/out.png/", dir.path().display());
+    for force in [false, true] {
+        let mut args: Vec<&std::ffi::OsStr> =
+            vec!["-o".as_ref(), out.as_ref(), a.as_ref(), b.as_ref()];
+        if force {
+            args.insert(0, "--force".as_ref());
+        }
+        let refused = stitch(&args)?;
+        assert!(
+            !refused.status.success(),
+            "-o out.png/ accepted (force {force})"
+        );
+    }
+    assert_eq!(
+        names(dir.path())?,
+        ["first.png", "second.png"],
+        "out.png/ wrote a file"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn output_symlink_is_replaced_not_written_through() -> Result<()> {
@@ -532,6 +557,19 @@ fn failed_write_leaves_no_file() -> Result<()> {
         b"keep",
         "failed replace changed the file"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
+        let staged = png_io::publish(&out, true, |file| {
+            let mode = file.metadata()?.permissions().mode() & 0o777;
+            anyhow::ensure!(mode == 0o600, "staging file created {mode:o}, not 600");
+            anyhow::bail!("stop before replacing")
+        });
+        let why = staged.map_or_else(|e| format!("{e:#}"), |()| "replaced".into());
+        assert!(why.contains("stop before replacing"), "{why}");
+        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644))?;
+    }
     assert_eq!(
         names(dir.path())?,
         ["out.png"],
