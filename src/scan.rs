@@ -157,11 +157,30 @@ fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) 
 }
 
 /// Groups `shots`, which must be sorted by name.
+/// Each kept shot's place in content order, found once with one sort. A
+/// pair of one size is compared in that order, so that the matcher's
+/// tie-breaks do not follow the names.
+fn content_rank(shots: &[Shot], kept: &[usize]) -> Vec<usize> {
+    let mut rank = vec![0; shots.len()];
+    let mut by_content = kept.to_vec();
+    by_content.sort_unstable_by(|&i, &j| {
+        shots[i]
+            .signature
+            .content()
+            .cmp(shots[j].signature.content())
+    });
+    for (place, &i) in by_content.iter().enumerate() {
+        rank[i] = place;
+    }
+    rank
+}
+
 /// # Errors
 /// Only on arithmetic overflow in a placement.
 pub fn scan(shots: &[Shot]) -> Result<Report> {
     let mut report = Report::default();
     let kept = duplicates(shots, &mut report);
+    let rank = content_rank(shots, &kept);
     let pairs: Vec<Pair> = kept
         .iter()
         .enumerate()
@@ -169,11 +188,8 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
         .collect::<Vec<_>>()
         .into_par_iter()
         .map(|(a, b)| {
-            // A pair of one size is compared in content order, so that the
-            // matcher's tie-breaks do not follow the names.
             let size = |i: usize| (shots[i].signature.width(), shots[i].signature.height());
-            let content = |i: usize| shots[i].signature.content();
-            let (a, b) = if size(a) == size(b) && content(b) < content(a) {
+            let (a, b) = if size(a) == size(b) && rank[b] < rank[a] {
                 (b, a)
             } else {
                 (a, b)
