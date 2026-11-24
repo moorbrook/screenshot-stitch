@@ -141,11 +141,11 @@ pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
     let steps: Vec<Step> = order
         .windows(2)
         .zip(joins.iter().zip(&cuts))
-        .map(|(w, (e, &cut))| Step {
+        .map(|(w, (e, cut))| Step {
             end: headers[w[0]] + e.dy,
             start: headers[w[1]],
             dx: e.dx,
-            cover: cut,
+            cover: cut.clone(),
         })
         .collect();
     let (width, height, placements, overlays) =
@@ -185,7 +185,7 @@ fn upper_chrome(
     below: &Signature,
     (below_header, below_footer): (usize, usize),
     e: Edge,
-) -> Result<usize> {
+) -> Result<Range<usize>> {
     let above_body = above.height() - above_header - above_footer;
     let below_body = below.height() - below_header - below_footer;
     let overlap = above_body.saturating_sub(e.dy).min(below_body);
@@ -198,7 +198,10 @@ fn upper_chrome(
             o.wrapping_mul(signature::BASE).wrapping_add(1),
         )
     });
-    let mut cut = 0;
+    let mut cut: Option<Range<usize>> = None;
+    let mut take = |start: usize, end: usize| {
+        cut = Some(cut.as_ref().map_or(start, |c| c.start)..end);
+    };
     // The rows before the first equal row that is not one colour touch
     // the lower shot's top: its chrome, wherever the block ends.
     let mut leading = true;
@@ -215,8 +218,8 @@ fn upper_chrome(
         };
         if !differs && j < overlap && leading {
             leading = false;
-            if let Some((_, end)) = block.take() {
-                cut = end;
+            if let Some((start, end)) = block.take() {
+                take(start, end);
             }
             continue;
         }
@@ -225,26 +228,26 @@ fn upper_chrome(
             (true, None) => block = Some((j, j + 1)),
             (false, Some((start, end))) => {
                 if start + end < overlap {
-                    cut = end;
+                    take(start, end);
                 }
                 block = None;
             }
             (false, None) => {}
         }
     }
-    Ok(cut)
+    Ok(cut.unwrap_or(0..0))
 }
 
 /// One join of the chain, in frame rows: the upper frame is drawn down to
 /// its row `end`, the lower one from its row `start` on, `dx` columns to
-/// the right, and the upper frame's next `cover` rows are drawn again over
-/// the lower frame's first rows.
-#[derive(Clone, Copy, Debug)]
+/// the right, and the upper frame's rows `end + cover` (rows after `end`)
+/// are drawn again over the lower frame's rows `start + cover`.
+#[derive(Clone, Debug)]
 struct Step {
     end: usize,
     start: usize,
     dx: i64,
-    cover: usize,
+    cover: Range<usize>,
 }
 
 /// Canvas width, height, placements and overlays for the frames of `sizes`
@@ -299,11 +302,18 @@ fn place(
         let (id, x, _, _) = spans[i];
         let (_, _, below, _) = spans[i + 1];
         let &(_, height) = sizes.get(id).ok_or("frame out of range")?;
-        let rows = step.end..step.end.checked_add(step.cover).ok_or("cover overflow")?;
-        if rows.end > height || below.checked_add(step.cover).is_none_or(|b| b > y) {
+        let shift = |r: usize| step.end.checked_add(r).ok_or("cover overflow");
+        let rows = shift(step.cover.start)?..shift(step.cover.end)?;
+        let at = below
+            .checked_add(step.cover.start)
+            .ok_or("cover overflow")?;
+        if rows.start > rows.end
+            || rows.end > height
+            || at.checked_add(rows.len()).is_none_or(|b| b > y)
+        {
             return Err("cover outside its frame's rows or the canvas");
         }
-        covers.push((id, x, below, rows));
+        covers.push((id, x, at, rows));
     }
     let width = usize::try_from(right.abs_diff(left)).map_err(|_| "canvas too wide")?;
     let at = |(frame, x, y, rows): (usize, i64, usize, Range<usize>)| {
@@ -440,7 +450,7 @@ mod proofs {
                 end: kani::any(),
                 start: kani::any(),
                 dx: kani::any(),
-                cover: kani::any(),
+                cover: kani::any::<usize>()..kani::any::<usize>(),
             })
             .collect();
         let Ok((width, height, placements, overlays)) = place(&sizes, &order, &steps) else {
