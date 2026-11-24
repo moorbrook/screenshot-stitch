@@ -31,7 +31,8 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
         .groups
         .iter()
         .map(|g| {
-            let joins: Vec<_> = g.joins.iter().map(|j| (index(&j.from), index(&j.to), j.dy, j.dx, j.matched)).collect();
+            let joins: Vec<_> =
+                g.joins.iter().map(|j| (index(&j.from), index(&j.to), j.dy, j.dx, j.matched, j.informative)).collect();
             format!("{:?} {:?}", ids(&g.shots), joins)
         })
         .collect();
@@ -43,7 +44,8 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
         .map(|d| sets(&[std::slice::from_ref(&d.kept), &d.copies[..]].concat()))
         .collect();
     duplicates.sort();
-    let mut contained: Vec<_> = r.contained.iter().map(|c| (index(&c.inner), index(&c.outer), c.dy, c.dx)).collect();
+    let mut contained: Vec<_> =
+        r.contained.iter().map(|c| (index(&c.inner), index(&c.outer), c.dy, c.dx, c.matched, c.informative)).collect();
     contained.sort();
     let mut ambiguous: Vec<_> = r.ambiguous.iter().map(|a| sets(&a.shots)).collect();
     ambiguous.sort();
@@ -99,19 +101,31 @@ fuzz_target!(|data: &[u8]| {
     for (names, report) in &reports {
         let index = |name: &str| names.iter().position(|n| n == name).expect("known name");
         let canon = |name: &str| class[index(name)];
-        // No shot in two lists.
+        // No shot has two exclusive dispositions: in a group, an unjoinable
+        // group, an ambiguity, or a duplicate's copies. A contained shot may
+        // lie inside several shots, and an ambiguity may name it, so
+        // containment only excludes groups and copies.
         let mut listed: Vec<usize> = report.groups.iter().flat_map(|g| g.shots.iter().map(|s| index(s))).collect();
         listed.extend(report.ambiguous.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
         listed.extend(report.unjoinable.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
-        listed.extend(report.contained.iter().map(|x| index(&x.inner)));
         listed.extend(report.duplicates.iter().flat_map(|d| d.copies.iter().map(|s| index(s))));
         let mut unique = listed.clone();
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), listed.len(), "a shot is in two lists: {}", canonical(report, &canon));
-        // Kept duplicates appear in groups or other lists already; with
-        // them, every shot is accounted for unless scan may omit one.
+        let grouped: Vec<usize> = report
+            .groups
+            .iter()
+            .flat_map(|g| g.shots.iter().map(|s| index(s)))
+            .chain(report.duplicates.iter().flat_map(|d| d.copies.iter().map(|s| index(s))))
+            .collect();
+        for x in &report.contained {
+            assert!(!grouped.contains(&index(&x.inner)), "a contained shot is grouped: {}", canonical(report, &canon));
+        }
+        // With contained and kept shots, every shot is accounted for
+        // unless scan may omit one.
         if omit.is_none() {
+            unique.extend(report.contained.iter().map(|x| index(&x.inner)));
             unique.extend(report.duplicates.iter().map(|d| index(&d.kept)));
             unique.sort();
             unique.dedup();
@@ -119,5 +133,14 @@ fuzz_target!(|data: &[u8]| {
         }
         seen.push(canonical(report, &canon));
     }
-    assert_eq!(seen[0], seen[1], "renaming changed the report");
+    // Which of several near duplicates is kept follows the names (kata
+    // zeye), and the kept one can differ in rows a join uses, so with a near
+    // duplicate set only membership is compared.
+    let near = reports.iter().any(|(_, r)| r.duplicates.iter().any(|d| !d.exact));
+    if near {
+        let duplicate_sets = |s: &str| s.lines().filter(|l| l.starts_with("duplicates")).collect::<Vec<_>>().join("\n");
+        assert_eq!(duplicate_sets(&seen[0]), duplicate_sets(&seen[1]), "renaming changed the duplicate sets");
+    } else {
+        assert_eq!(seen[0], seen[1], "renaming changed the report");
+    }
 });
