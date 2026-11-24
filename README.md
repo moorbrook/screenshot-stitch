@@ -76,7 +76,7 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 `scan` reads every PNG directly inside the folder; it does not look in subfolders. It reports:
 
 - **Groups:** shots that join into one scroll, listed in scroll order with each join's offset and how many rows matched.
-- **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto the first name.
+- **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto a shot that matches all the others, the first by name if several do. A chain of near duplicates in which no shot matches all the others (A is nearly B and B is nearly C, but A is not nearly C, and so on) is listed as ambiguous instead.
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
 - **Ambiguous shots:** a shot with two different continuations, a group in which two neighbouring shots disagree where they overlap, or a group whose shots could be laid out two ways by equally strong joins (text repeated exactly can do this). These are not joined.
 - **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
@@ -95,7 +95,7 @@ group 1: 2 shots
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
 
-Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There is one known exception: when near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names, and that can change which groups are accepted.
+Group membership comes only from image content. File names decide the order of the output and which of several equally good copies of a duplicate is kept.
 
 `scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
 

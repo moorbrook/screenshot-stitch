@@ -740,6 +740,99 @@ fn a_weaker_repeat_beside_a_weak_join_does_not_depend_on_names() -> Result<()> {
     Ok(())
 }
 
+// Same-size shots A, B and C, where B differs from A in rows 0-5 and C from
+// B in rows 6-11: A-B and B-C are near duplicates, A-C is not. D continues
+// the page below their shared tail (kata 4vng). Which copies collapse, and
+// so the groups, must not depend on the names.
+#[test]
+fn a_near_duplicate_chain_does_not_depend_on_names() -> Result<()> {
+    let mut rng = Rng(77);
+    let page = noise(&mut rng, 400, 160);
+    let first = page[0..100].to_vec();
+    let mut second = first.clone();
+    second[0..6].clone_from_slice(&noise(&mut rng, 400, 6));
+    let mut third = second.clone();
+    third[6..12].clone_from_slice(&noise(&mut rng, 400, 6));
+    let below = page[60..160].to_vec();
+    let crops = [first, second, third, below];
+    let names = ["a.png", "b.png", "c.png", "d.png"];
+    let mut outcomes = Vec::new();
+    for (order, report) in under_every_naming(&crops, &names)? {
+        // The report with each name replaced by its shot's role, A to D.
+        let role =
+            |name: &String| ["A", "B", "C", "D"][order.iter().position(|n| n == name).unwrap_or(0)];
+        let roles = |names: &[String]| names.iter().map(role).collect::<Vec<_>>().join("");
+        let sorted_roles = |names: &[String]| {
+            let mut r: Vec<_> = names.iter().map(role).collect();
+            r.sort_unstable();
+            r.join("")
+        };
+        let mut seen = listed(&report);
+        seen.dedup();
+        assert_eq!(seen.len(), 4, "{order:?}: every shot listed once: {seen:?}");
+        outcomes.push((
+            report
+                .groups
+                .iter()
+                .map(|g| roles(&g.shots))
+                .collect::<Vec<_>>(),
+            report
+                .duplicates
+                .iter()
+                .map(|d| format!("{}<{}", role(&d.kept), sorted_roles(&d.copies)))
+                .collect::<Vec<_>>(),
+            report
+                .ambiguous
+                .iter()
+                .map(|a| sorted_roles(&a.shots))
+                .collect::<Vec<_>>(),
+        ));
+    }
+    assert!(
+        outcomes.iter().all(|o| *o == outcomes[0]),
+        "outcome depends on names: {:?}",
+        outcomes.iter().collect::<std::collections::BTreeSet<_>>()
+    );
+    // B matches both others, so A and C collapse onto it and B joins D.
+    assert_eq!(
+        outcomes[0],
+        (vec!["BD".to_string()], vec!["B<AC".to_string()], vec![]),
+        "chain outcome"
+    );
+    Ok(())
+}
+
+// Four same-size shots, each differing from the one before in six more
+// rows: a chain of near duplicates in which no shot matches all the others.
+#[test]
+fn a_near_duplicate_chain_without_a_centre_is_ambiguous() -> Result<()> {
+    let mut rng = Rng(78);
+    let mut shot_rows = vec![noise(&mut rng, 400, 100)];
+    for k in 0..3 {
+        let mut next = shot_rows[k].clone();
+        next[6 * k..6 * k + 6].clone_from_slice(&noise(&mut rng, 400, 6));
+        shot_rows.push(next);
+    }
+    let names = ["a.png", "b.png", "c.png", "d.png"];
+    for (order, report) in under_every_naming(&shot_rows, &names)? {
+        assert!(
+            report.duplicates.is_empty() && report.ambiguous.len() == 1 && listed(&report) == names,
+            "{order:?}: duplicates {:?}, ambiguous {:?}",
+            report
+                .duplicates
+                .iter()
+                .map(|d| (&d.kept, &d.copies))
+                .collect::<Vec<_>>(),
+            report
+                .ambiguous
+                .iter()
+                .map(|a| &a.shots)
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
 // Shots whose 20-row header and footer are the same rows: a joins b through
 // its body, and c shares only that chrome with them. Bottom chrome over top
 // chrome matches 20 rows, which alone must not join c.

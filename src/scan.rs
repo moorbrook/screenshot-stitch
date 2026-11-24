@@ -362,49 +362,94 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
             .or_default()
             .push(i);
     }
-    let mut copy_of = vec![None::<(usize, bool)>; shots.len()];
     let mut sizes: Vec<_> = by_size.into_values().collect();
     sizes.sort_unstable();
+    let mut dropped = vec![false; shots.len()];
+    let mut sets = Vec::new();
     for ids in sizes {
-        for (n, &a) in ids.iter().enumerate() {
-            if copy_of[a].is_some() {
+        // Whether each pair is identical (Some(true)) or nearly (Some(false)).
+        let n = ids.len();
+        let mut same = vec![vec![None::<bool>; n]; n];
+        for i in 0..n {
+            for j in i + 1..n {
+                let (sa, sb) = (&shots[ids[i]].signature, &shots[ids[j]].signature);
+                same[i][j] = if sa.content() == sb.content() {
+                    Some(true)
+                } else if near_duplicate(sa, sb) {
+                    Some(false)
+                } else {
+                    None
+                };
+                same[j][i] = same[i][j];
+            }
+        }
+        // Near duplicates need not chain (A nearly B, B nearly C, A not
+        // nearly C), so a cluster collapses onto a shot that matches every
+        // other member, the first by name; without one it is ambiguous.
+        // Either way the result does not depend on which name sorts first.
+        for cluster in clusters(&same) {
+            if cluster.len() < 2 {
                 continue;
             }
-            for &b in &ids[n + 1..] {
-                if copy_of[b].is_some() {
-                    continue;
+            let center = cluster
+                .iter()
+                .copied()
+                .find(|&c| cluster.iter().all(|&o| o == c || same[c][o].is_some()));
+            let members: Vec<usize> = cluster.iter().map(|&i| ids[i]).collect();
+            for &m in &members {
+                dropped[m] = true;
+            }
+            match center {
+                Some(c) => {
+                    dropped[ids[c]] = false;
+                    let copies: Vec<usize> = cluster.iter().copied().filter(|&o| o != c).collect();
+                    sets.push(Duplicate {
+                        kept: shots[ids[c]].name.clone(),
+                        copies: copies.iter().map(|&o| shots[ids[o]].name.clone()).collect(),
+                        exact: copies.iter().all(|&o| same[c][o] == Some(true)),
+                    });
                 }
-                let (sa, sb) = (&shots[a].signature, &shots[b].signature);
-                if sa.content() == sb.content() {
-                    copy_of[b] = Some((a, true));
-                } else if near_duplicate(sa, sb) {
-                    copy_of[b] = Some((a, false));
-                }
+                None => report.ambiguous.push(Ambiguous {
+                    shots: names(shots, &members),
+                    reason: format!(
+                        "{} are near duplicates in a chain, and none matches all the others",
+                        names(shots, &members).join(", ")
+                    ),
+                }),
             }
         }
     }
-    let mut sets: FxHashMap<usize, Duplicate> = FxHashMap::default();
-    for (b, link) in copy_of.iter().enumerate() {
-        if let Some((a, exact)) = *link {
-            let set = sets.entry(a).or_insert_with(|| Duplicate {
-                kept: shots[a].name.clone(),
-                copies: vec![],
-                exact: true,
-            });
-            set.copies.push(shots[b].name.clone());
-            set.exact &= exact;
-        }
-    }
-    let mut sets: Vec<_> = sets.into_values().collect();
     sets.sort_unstable_by(|x, y| x.kept.cmp(&y.kept));
     report.duplicates = sets;
-    (0..shots.len()).filter(|&i| copy_of[i].is_none()).collect()
+    (0..shots.len()).filter(|&i| !dropped[i]).collect()
 }
 
-/// Same size, and nearly every informative row identical at the same height.
-/// Rows that are one colour, equal a vertical neighbour, or repeat more than
-/// 32 times carry no evidence, as in the matcher. Equal rows are compared by
-/// pixels, because structured differences can collide under the hash.
+/// Connected components of the relation `same`, each in index order.
+fn clusters(same: &[Vec<Option<bool>>]) -> Vec<Vec<usize>> {
+    let mut seen = vec![false; same.len()];
+    let mut out = Vec::new();
+    for start in 0..same.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let mut cluster = vec![start];
+        let mut next = 0;
+        while let Some(&i) = cluster.get(next) {
+            next += 1;
+            for j in 0..same.len() {
+                if !seen[j] && same[i][j].is_some() {
+                    seen[j] = true;
+                    cluster.push(j);
+                }
+            }
+        }
+        cluster.sort_unstable();
+        out.push(cluster);
+    }
+    out
+}
+
 fn near_duplicate(a: &Signature, b: &Signature) -> bool {
     let (width, height) = (a.width(), a.height());
     let counts = |s: &Signature| {
