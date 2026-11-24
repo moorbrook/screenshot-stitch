@@ -202,8 +202,8 @@ fn upper_chrome(
     let mut take = |start: usize, end: usize| {
         cut = Some(cut.as_ref().map_or(start, |c| c.start)..end);
     };
-    // The rows before the first equal row that is not one colour touch
-    // the lower shot's top: its chrome, wherever the block ends.
+    // A block that starts at the top of the overlap touches the lower
+    // shot's top: its chrome, wherever the block ends.
     let mut leading = true;
     let mut block: Option<(usize, usize)> = None;
     for j in 0..=overlap {
@@ -212,6 +212,9 @@ fn upper_chrome(
             let hash = below.segment(y, bx, width, power);
             let equal = hash == above.segment(above_header + e.dy + j, ax, width, power);
             if equal && hash == ones.wrapping_mul(u64::from(below.pixel(bx, y))) {
+                // Matching blank rows continue a block, but end the
+                // overlap's top before one starts.
+                leading = leading && block.is_some();
                 continue;
             }
             !equal
