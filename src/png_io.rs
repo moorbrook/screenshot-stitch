@@ -82,16 +82,14 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
     };
     let kept = fs::symlink_metadata(path)
         .ok()
-        .filter(|m| replace && m.is_file())
-        .map(|m| m.permissions());
+        .filter(|m| replace && m.is_file());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    // A file that replaces another is created with its permissions, so the
-    // encoded image is never readable by more users than the old file was.
+    // A file that replaces another is staged owner-only, so the image is
+    // never readable by more users than the old file was while it encodes.
     #[cfg(unix)]
-    if let Some(permissions) = &kept {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.mode(permissions.mode() & 0o7777);
+    if kept.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     }
     // Unique per call, so overlapping writes in one process do not collide,
     // and short, so a long output name cannot push it past a 255-byte limit.
@@ -120,9 +118,8 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
     let written = write(file)
         .with_context(|| format!("writing {}", temp.display()))
         .and_then(|()| {
-            // Exactly the old permissions, which the umask may have narrowed.
-            if let Some(permissions) = kept {
-                fs::set_permissions(&temp, permissions)
+            if let Some(old) = &kept {
+                keep_access(&temp, old)
                     .with_context(|| format!("setting permissions on {}", temp.display()))?;
             }
             if replace {
@@ -139,6 +136,25 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
     };
     written?;
     removed
+}
+
+// Gives the staged file the replaced file's group and mode. Where the group
+// cannot be kept, only the owner's bits are, so no one else gains access.
+#[cfg(unix)]
+fn keep_access(temp: &Path, old: &fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut mode = old.mode() & 0o7777;
+    if fs::metadata(temp)?.gid() != old.gid()
+        && std::os::unix::fs::chown(temp, None, Some(old.gid())).is_err()
+    {
+        mode &= 0o700;
+    }
+    fs::set_permissions(temp, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn keep_access(temp: &Path, old: &fs::Metadata) -> std::io::Result<()> {
+    fs::set_permissions(temp, old.permissions())
 }
 
 // Gives `temp` the name `path` only if no file has it.

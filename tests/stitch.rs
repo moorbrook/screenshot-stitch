@@ -406,12 +406,52 @@ fn existing_output_is_kept_unless_forced() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn forced_replace_keeps_group_and_mode() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let out = dir.path().join("out.png");
+    std::fs::write(&out, b"keep")?;
+    // Another group this user is in, so the replaced file's group differs
+    // from the one a new file gets.
+    let ids = Command::new("id").arg("-G").output()?;
+    let default = std::fs::metadata(&out)?.gid();
+    let other = String::from_utf8_lossy(&ids.stdout)
+        .split_whitespace()
+        .filter_map(|g| g.parse::<u32>().ok())
+        .find(|&g| g != default);
+    if let Some(group) = other {
+        std::os::unix::fs::chown(&out, None, Some(group))?;
+    }
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o640))?;
+    let before = std::fs::metadata(&out)?;
+    let forced = stitch(&[
+        "--force".as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        a.as_ref(),
+        b.as_ref(),
+    ])?;
+    assert!(forced.status.success(), "--force refused");
+    let after = std::fs::metadata(&out)?;
+    assert_eq!(
+        (after.gid(), after.mode() & 0o777),
+        (before.gid(), 0o640),
+        "--force changed the replaced file's group or mode (other group {other:?})"
+    );
+    Ok(())
+}
+
 #[test]
 fn output_with_a_trailing_slash_is_refused() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (a, b) = small_pair(dir.path())?;
-    let out = format!("{}/out.png/", dir.path().display());
-    for force in [false, true] {
+    let target = dir.path().join("out.png");
+    std::fs::write(&target, b"keep")?;
+    for (out, force) in [("out.png/", false), ("out.png/", true), ("out.png/.", true)] {
+        let out = format!("{}/{out}", dir.path().display());
         let mut args: Vec<&std::ffi::OsStr> =
             vec!["-o".as_ref(), out.as_ref(), a.as_ref(), b.as_ref()];
         if force {
@@ -420,13 +460,18 @@ fn output_with_a_trailing_slash_is_refused() -> Result<()> {
         let refused = stitch(&args)?;
         assert!(
             !refused.status.success(),
-            "-o out.png/ accepted (force {force})"
+            "-o {out} accepted (force {force})"
         );
     }
     assert_eq!(
         names(dir.path())?,
-        ["first.png", "second.png"],
-        "out.png/ wrote a file"
+        ["first.png", "out.png", "second.png"],
+        "a folder-style name wrote a file"
+    );
+    assert_eq!(
+        std::fs::read(&target)?,
+        b"keep",
+        "a folder-style name replaced out.png"
     );
     Ok(())
 }
