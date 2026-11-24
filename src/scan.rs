@@ -572,17 +572,32 @@ fn near_clusters(
             rest.remove(0);
             continue;
         }
-        // The first class linked to `first` is the only remaining candidate
-        // ordered before every other: the classes between them fail to match
-        // `first`. If it matches all the rest, the bucket is its cluster.
-        // Row hashes rule it out first, before any pixel comparison.
-        if let Some(k) = matched.iter().position(|&m| m) {
-            let candidate = rest[k + 1];
-            let others = || rest[1..].iter().filter(|&&o| o != candidate);
-            if others().all(|&o| possible(candidate, o)) && others().all(|&o| near(candidate, o)) {
-                out.push((rest.clone(), Some(candidate)));
-                return out;
+        // A centre of the whole bucket is linked to `first`, so the classes
+        // linked to it are the candidates, tried in order: the first that
+        // is near every other class is the centre, wherever it falls in the
+        // order. Each is compared first with the classes not linked to
+        // `first`, which rule candidates out fastest, and a class that
+        // fails a candidate is no centre either. Row hashes rule a pair out
+        // before any pixel comparison.
+        let order: Vec<usize> = (0..others.len())
+            .filter(|&k| !matched[k])
+            .chain((0..others.len()).filter(|&k| matched[k]))
+            .collect();
+        let mut dead = vec![false; others.len()];
+        for k in (0..others.len()).filter(|&k| matched[k]) {
+            if dead[k] {
+                continue;
             }
+            let c = others[k];
+            let fails = order
+                .iter()
+                .find(|&&j| j != k && !(possible(c, others[j]) && near(c, others[j])));
+            let Some(&j) = fails else {
+                out.push((rest.clone(), Some(c)));
+                return out;
+            };
+            dead[k] = true;
+            dead[j] = true;
         }
         let mut parts = vec![(0..rest.len()).collect::<Vec<_>>()];
         for keys in keyings {
