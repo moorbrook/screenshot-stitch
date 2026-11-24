@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<!-- Recipe blog where a newsletter modal opens once the reader is a screen
+     and a half down and stays open while the page keeps scrolling behind it.
+     The overlay (data-fixed "modal") dims the whole window, so every shot
+     after it shows the page darkened and no longer matches the shots before.
+     Expect a refusal. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Recipe</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 17px/1.7 Georgia, "DejaVu Serif", serif; color: #2b2b2b; background: #fffdf8; }
+.site { text-align: center; padding: 26px 0 16px; border-bottom: 1px solid #eee3d0; }
+.site b { font: italic 700 34px Georgia, serif; color: #8a4b2a; }
+.site nav { font: 13px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .12em; margin-top: 8px; color: #6b5d50; }
+article { max-width: 720px; margin: 0 auto; padding: 36px 24px 100px; }
+h1 { font-size: 40px; line-height: 1.15; margin: 0 0 12px; }
+.meta { font: 14px system-ui, sans-serif; color: #7b6d60; margin-bottom: 24px; }
+.dish { height: 380px; border-radius: 8px; margin: 26px 0; }
+.card { border: 2px solid #eee3d0; border-radius: 10px; padding: 18px 24px; margin: 30px 0; background: #fff; }
+.card h2 { margin: 0 0 8px; font-size: 24px; }
+.card .facts { display: flex; gap: 26px; font: 14px system-ui, sans-serif; color: #6b5d50; margin-bottom: 12px; }
+.card li { margin: 4px 0; }
+h2 { font-size: 26px; margin: 34px 0 8px; }
+#overlay { position: fixed; inset: 0; background: rgba(20, 14, 8, .55); display: none; z-index: 20; }
+#dialog { position: absolute; left: 50%; top: 50%; width: 460px; height: 300px; margin: -150px 0 0 -230px; background: #fff; border-radius: 14px; padding: 28px 32px; font: 15px/1.5 system-ui, sans-serif; text-align: center; }
+#dialog b { display: block; font: 700 26px Georgia, serif; margin-bottom: 8px; color: #8a4b2a; }
+#dialog .mail { height: 44px; border: 1px solid #ccc; border-radius: 8px; margin: 18px 0 12px; }
+#dialog .go { background: #8a4b2a; color: #fff; border-radius: 8px; padding: 10px; font-weight: 700; }
+#dialog .x { position: absolute; right: 16px; top: 10px; font-size: 22px; color: #999; }
+</style></head><body>
+<div class="site"><b id="blog"></b><nav>Recipes · Seasons · Pantry · About</nav></div>
+<article id="post"></article>
+<div id="overlay"><div id="dialog"><span class="x">×</span><b>Before you go…</b><span id="pitch"></span><div class="mail"></div><div class="go">Send me recipes</div></div></div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+const $ = (id) => document.getElementById(id);
+
+$("blog").textContent = `${cap(coin())}'s Kitchen`;
+$("pitch").textContent = sentence(10, 16);
+const food = ["flour", "butter", "onion", "garlic", "lemon", "thyme", "rice", "beans", "honey", "pepper", "cream", "leeks"];
+const dish = () => { const h = int(10, 50); return `<div class="dish" style="background: radial-gradient(circle at 50% 50%, hsl(${h} 70% 55%) 0 ${int(70, 110)}px, hsl(${h + 10} 40% 92%) ${int(111, 125)}px 150px, transparent 151px), repeating-linear-gradient(${int(0, 90)}deg, #e9dccb 0 14px, #f4ebdd 14px 28px)"></div>`; };
+let p = `<h1>${cap(words(3, 6))} with ${pick(food)} and ${pick(food)}</h1><div class="meta">By ${cap(coin())} · ${int(2, 300)} comments</div>`;
+for (let s = 0; s < 4; s++) { p += `<p>${para(3, 6)}</p>`; if (s % 2 === 0) p += dish(); }
+p += `<div class="card"><h2>${cap(words(2, 4))}</h2><div class="facts"><span>Prep ${int(5, 40)} min</span><span>Cook ${int(10, 120)} min</span><span>Serves ${int(2, 8)}</span></div><b>Ingredients</b><ul>`;
+for (let i = int(8, 13); i > 0; i--) p += `<li>${int(1, 4)} ${pick(["cups", "tbsp", "tsp", "cloves", "sprigs"])} ${pick(food)}, ${words(1, 3)}</li>`;
+p += `</ul><b>Method</b><ol>`;
+for (let i = int(6, 9); i > 0; i--) p += `<li>${sentence(10, 22)}</li>`;
+p += `</ol></div>`;
+for (let s = 0; s < 4; s++) p += `<h2>${cap(words(2, 4))}</h2><p>${para(3, 6)}</p>`;
+$("post").innerHTML = p;
+
+const overlay = $("overlay");
+overlay.dataset.fixed = "modal";
+// Opens once, a screen and a half down, and stays open.
+function maybeOpen() { if (scrollY > 1.5 * innerHeight) overlay.style.display = "block"; }
+addEventListener("scroll", maybeOpen, { passive: true });
+</script></body></html>

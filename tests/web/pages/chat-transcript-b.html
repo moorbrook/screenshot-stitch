@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- Agent chat transcript: a fixed top bar (data-fixed "header"), a fixed
+     composer with a fade above it (data-fixed "footer"), and a "Jump to
+     latest" pill (data-fixed "banner") shown until the window reaches the
+     end. Messages carry prose, lists, code and collapsed tool calls.
+     chat-transcript-b.html is this file with VARIANT = 1: another branch of
+     the same conversation, identical for the first four messages.
+     Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Chat</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.65 system-ui, sans-serif; color: #2d2a26; background: #faf9f5; padding: 60px 0 120px; }
+#top { position: fixed; top: 0; left: 0; right: 0; height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 20px; background: #faf9f5; border-bottom: 1px solid #e8e5dc; font-size: 15px; z-index: 5; }
+#top .t { font-weight: 600; }
+#top .model { border: 1px solid #d9d5c9; border-radius: 8px; padding: 2px 10px; font-size: 13px; color: #6b6558; }
+#top .share { margin-left: auto; border: 1px solid #d9d5c9; border-radius: 8px; padding: 3px 12px; font-size: 14px; }
+.thread { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+.user { display: flex; justify-content: flex-end; margin: 26px 0; }
+.user div { background: #ece9e0; border-radius: 18px; padding: 10px 16px; max-width: 75%; }
+.bot { margin: 26px 0; }
+.bot p { margin: 0 0 12px; }
+.bot ul { margin: 0 0 12px; padding-left: 24px; }
+.bot pre { background: #1f1e1d; color: #e8e6df; border-radius: 10px; padding: 12px 16px; font: 13.5px/1.55 ui-monospace, monospace; overflow: hidden; }
+.bot pre .h { display: block; color: #9b968a; font-size: 12px; margin-bottom: 6px; }
+.bot code { font: 14px ui-monospace, monospace; background: #ece9e0; border-radius: 4px; padding: 1px 5px; }
+.tool { display: flex; align-items: center; gap: 10px; border: 1px solid #e3dfd4; border-radius: 10px; padding: 7px 12px; margin: 0 0 12px; font-size: 14px; color: #6b6558; background: #fff; }
+.tool .dot { width: 8px; height: 8px; border-radius: 50%; background: #5a9e6f; }
+.acts { display: flex; gap: 14px; font-size: 13px; color: #9b968a; }
+#composer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; }
+#composer .fade { height: 24px; background: linear-gradient(rgba(250,249,245,0), #faf9f5); }
+#composer .box { background: #faf9f5; padding: 0 24px 12px; }
+#composer .in { max-width: 760px; margin: 0 auto; height: 64px; background: #fff; border: 1px solid #d9d5c9; border-radius: 16px; padding: 8px 16px; color: #9b968a; position: relative; box-shadow: 0 2px 8px rgba(0,0,0,.04); }
+#composer .send { position: absolute; right: 12px; bottom: 15px; width: 32px; height: 32px; border-radius: 8px; background: #c96442; }
+#composer .hint { position: absolute; left: 110px; bottom: 19px; font-size: 13px; }
+#jump { position: fixed; left: 50%; bottom: 80px; margin-left: -70px; width: 140px; height: 34px; border-radius: 17px; background: #fff; border: 1px solid #d9d5c9; box-shadow: 0 2px 10px rgba(0,0,0,.1); text-align: center; line-height: 32px; font-size: 14px; z-index: 6; }
+</style></head><body>
+<div id="top"><span class="t" id="title"></span><span class="model">assistant · large</span><span class="share">Share</span></div>
+<div class="thread" id="thread"></div>
+<div id="jump">↓ Jump to latest</div>
+<div id="composer"><div class="fade"></div><div class="box"><div class="in">Reply…<span class="hint">＋  Tools</span><span class="send"></span></div></div></div>
+<script>
+const VARIANT = 1;
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+const $ = (id) => document.getElementById(id);
+
+$("title").textContent = cap(words(3, 5));
+function code() {
+  const fn = coin();
+  const lines = [`<span class="h">${pick(["rust", "ts", "python", "sh"])}</span>fn ${fn}(${coin()}: &amp;[u8]) -> Result&lt;usize&gt; {`];
+  for (let i = int(2, 7); i > 0; i--) lines.push(`    let ${coin()} = ${coin()}.${pick(["iter()", "len()", "parse()?", "clone()"])}${rand() < 0.5 ? `.${coin()}(${int(0, 64)})` : ""};`);
+  lines.push(`    Ok(${coin()})`, `}`);
+  return `<pre>${lines.join("\n")}</pre>`;
+}
+let html = "";
+const total = int(16, 22);
+for (let m = 0; m < total; m++) {
+  // The variants share the first four messages, then branch.
+  if (m === 4) rand = rng(SEED * 31 + VARIANT * 977 + 5);
+  if (m % 2 === 0) { html += `<div class="user"><div>${para(1, 3)}</div></div>`; continue; }
+  let b = `<div class="bot">`;
+  for (let k = int(2, 5); k > 0; k--) {
+    const r = rand();
+    if (r < 0.2) b += `<div class="tool"><span class="dot"></span>${pick(["Ran", "Read", "Searched", "Edited"])} ${int(1, 9)} ${pick(["commands", "files", "matches"])} · ${coin()}/${coin()}.${pick(["rs", "ts", "md"])}</div>`;
+    else if (r < 0.4) b += code();
+    else if (r < 0.55) b += `<ul>${Array.from({ length: int(2, 5) }, () => `<li>${sentence(5, 14)}</li>`).join("")}</ul>`;
+    else b += `<p>${para(1, 4).replace(/ (\w+)\./, " <code>$1()</code>.")}</p>`;
+  }
+  html += b + `<div class="acts"><span>Copy</span><span>Retry</span><span>👍</span><span>👎</span></div></div>`;
+}
+$("thread").innerHTML = html;
+
+$("top").dataset.fixed = "header";
+$("composer").dataset.fixed = "footer";
+const jump = $("jump");
+jump.dataset.fixed = "banner";
+function near() { jump.style.display = scrollY + innerHeight < document.documentElement.scrollHeight - 300 && scrollY > 200 ? "block" : "none"; }
+addEventListener("scroll", near, { passive: true });
+near();
+</script></body></html>
