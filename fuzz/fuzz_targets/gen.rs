@@ -255,10 +255,14 @@ pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
 }
 
 /// Whether this case gets a repeated passage ([`repeat_passage`]): one in
-/// two. Such a case lengthens its last cut, before the page is built, so
+/// two of those whose last two cuts overlap (a cut can start below the one
+/// above). Such a case lengthens its last cut, before the page is built, so
 /// that the passage has room.
 pub fn repeats(c: &Case) -> bool {
-    c.cuts.len() >= 2 && Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15).below(2) == 0
+    let n = c.cuts.len();
+    n >= 2
+        && c.cuts[n - 2].y + c.cuts[n - 2].h > c.cuts[n - 1].y
+        && Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15).below(2) == 0
 }
 
 /// Lengthens the last cut so that it extends below the one above by more
