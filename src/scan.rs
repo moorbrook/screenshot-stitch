@@ -474,10 +474,10 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
 /// name order: one matching none of the rest stands alone, and one matching
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. A mixed remainder is
+/// first tried with the first class linked to the first as its centre, then
 /// split into the components of `possible`, each clustered alone (the first
-/// class's part reusing its comparisons). A part that does not split tries
-/// the first class linked to the first as its centre, and only then compares
-/// every pair, with storage linear in the classes.
+/// class's part reusing its comparisons). Only a part that does not split
+/// compares every pair, with storage linear in the classes.
 fn near_clusters(
     ids: &[usize],
     mut known: Option<Vec<bool>>,
@@ -499,6 +499,18 @@ fn near_clusters(
             rest.remove(0);
             continue;
         }
+        // The first class linked to `first` is the only remaining candidate
+        // named before every other: the classes between them fail to match
+        // `first`. If it matches all the rest, the bucket is its cluster.
+        // Row hashes rule it out first, before any pixel comparison.
+        if let Some(k) = matched.iter().position(|&m| m) {
+            let candidate = rest[k + 1];
+            let others = || rest[1..].iter().filter(|&&o| o != candidate);
+            if others().all(|&o| possible(candidate, o)) && others().all(|&o| near(candidate, o)) {
+                out.push((rest.clone(), Some(candidate)));
+                return out;
+            }
+        }
         let parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
         if parts.len() > 1 {
             for part in parts {
@@ -510,19 +522,6 @@ fn near_clusters(
                 out.extend(near_clusters(&part, row, possible, near));
             }
             return out;
-        }
-        // The first class linked to `first` is the only remaining candidate
-        // named before every other: the classes between them fail to match
-        // `first`. If it matches all the rest, the bucket is its cluster.
-        if let Some(k) = matched.iter().position(|&m| m) {
-            let candidate = rest[k + 1];
-            if rest[1..]
-                .iter()
-                .all(|&o| o == candidate || near(candidate, o))
-            {
-                out.push((rest.clone(), Some(candidate)));
-                return out;
-            }
         }
         // One part: components of `near` itself, and each class's number of
         // matches. A class matches every other member of its component when
