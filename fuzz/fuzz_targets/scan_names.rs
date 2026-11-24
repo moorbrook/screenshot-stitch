@@ -1,9 +1,12 @@
 #![cfg_attr(not(feature = "afl"), no_main)]
 #![allow(clippy::all, clippy::pedantic)]
-//! A random page cut into 2-5 overlapping shots, scanned under two namings.
-//! Properties: no shot is in two report lists, and renaming the shots
-//! changes nothing but the names (the reports agree once names are mapped
-//! back to shots). Those would have found kata 74p2 and 4vng.
+//! A random page cut into 2-5 overlapping shots, in one case of two with a
+//! passage repeated at the same screen rows of two shots, scanned under two
+//! namings. Properties: no shot is in two report lists; when every
+//! consecutive overlap meets scan's join floor, every shot is in one; and
+//! renaming the shots changes nothing but the names (the reports, advisory
+//! lists included, agree once names are mapped back to shots). Those would
+//! have found kata 74p2 and 4vng.
 #[path = "engine.rs"]
 #[macro_use]
 mod engine;
@@ -46,13 +49,26 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
     ambiguous.sort();
     let mut unjoinable: Vec<_> = r.unjoinable.iter().map(|a| sets(&a.shots)).collect();
     unjoinable.sort();
-    format!("groups {groups:?}\nduplicates {duplicates:?}\ncontained {contained:?}\nambiguous {ambiguous:?}\nunjoinable {unjoinable:?}")
+    let mut weak: Vec<_> =
+        r.weak.iter().map(|j| (index(&j.from), index(&j.to), j.dy, j.dx, j.matched, j.informative)).collect();
+    weak.sort();
+    let mut possibly: Vec<_> = r
+        .possibly_contained
+        .iter()
+        .map(|c| (index(&c.inner), index(&c.outer), c.dy, c.dx, c.matched, c.informative))
+        .collect();
+    possibly.sort();
+    format!(
+        "groups {groups:?}\nduplicates {duplicates:?}\ncontained {contained:?}\nambiguous {ambiguous:?}\nunjoinable {unjoinable:?}\nweak {weak:?}\npossibly contained {possibly:?}"
+    )
 }
 
 fuzz_target!(|data: &[u8]| {
     let c = case(data);
-    let page = page_of(&c);
+    let mut page = page_of(&c);
+    repeat_passage(&c, &mut page);
     let frames = frames(&c, &page);
+    let omit = scan_may_omit(&c, &page);
     let n = frames.len();
     // Two namings: shot i is "s{i}", or a permutation drawn from the bytes.
     let mut perm: Vec<usize> = (0..n).collect();
@@ -85,6 +101,14 @@ fuzz_target!(|data: &[u8]| {
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), listed.len(), "a shot is in two lists: {}", canonical(report, &index));
+        // Kept duplicates appear in groups or other lists already; with
+        // them, every shot is accounted for unless scan may omit one.
+        if omit.is_none() {
+            unique.extend(report.duplicates.iter().map(|d| index(&d.kept)));
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), n, "a shot is in no list: {c:?}\n{}", canonical(report, &index));
+        }
         seen.push(canonical(report, &index));
     }
     assert_eq!(seen[0], seen[1], "renaming changed the report");
