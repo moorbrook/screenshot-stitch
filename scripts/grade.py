@@ -93,30 +93,34 @@ def rows(shot: dict) -> tuple[int, int]:
 truth = np.asarray(Image.open(case / f"{manifests[0].name.removesuffix('manifest.json')}truth.png").convert("RGB"), dtype=np.int16)
 
 
-def row_keys(lo: int, hi: int, x0: int, x1: int) -> list[bytes]:
-    """Each truth pixel row of page rows lo..hi over columns x0..x1."""
-    band = truth[lo * s : hi * s, x0 * s : x1 * s]
-    return [r.tobytes() for r in band]
-
-
-def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
-    """Uncovered page rows lo..hi that carry position, by stitch's own rules:
-    not one colour over the shared columns, not equal to the row above or
-    below, and not a row both shots hold that repeats more than 32 times in
-    either one."""
-    band = truth[max(lo - 1, 0) * s : (hi + 1) * s, x0 * s : x1 * s].copy()
-    if band.shape[0] < 3 or band.shape[1] < 2:
-        return 0
-    # Pixels a side column hides in either shot are no evidence: they are
-    # set to one colour, so a row is judged on what both shots show.
-    base = max(lo - 1, 0)
+def visible_band(lo: int, hi: int, x0: int, x1: int, pair: tuple[dict, ...]) -> np.ndarray:
+    """Truth over page rows lo..hi and columns x0..x1 as the pair's shots both
+    show it: a pixel a side column hides in either shot takes the colour of
+    the row's first shown pixel, so it neither adds nor removes a change."""
+    band = truth[lo * s : hi * s, x0 * s : x1 * s].copy()
+    hidden = np.zeros(band.shape[:2], dtype=bool)
     for t in pair:
         for r in t["fixed"]:
             c = clip(t, r) if r["kind"] == "side" else None
             if c is None or c[3] <= x0 or c[2] >= x1:
                 continue
-            ra, rb = (t["y"] + c[0] - base) * s, (t["y"] + c[1] - base) * s
-            band[max(ra, 0) : max(rb, 0), (max(c[2], x0) - x0) * s : (min(c[3], x1) - x0) * s] = 0
+            ra, rb = (t["y"] + c[0] - lo) * s, (t["y"] + c[1] - lo) * s
+            hidden[max(ra, 0) : max(rb, 0), (max(c[2], x0) - x0) * s : (min(c[3], x1) - x0) * s] = True
+    for y in np.flatnonzero(hidden.any(axis=1)):
+        shown = np.flatnonzero(~hidden[y])
+        band[y, hidden[y]] = band[y, shown[0]] if shown.size else 0
+    return band
+
+
+def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
+    """Uncovered page rows lo..hi that carry position, by stitch's own rules
+    on what both shots show: not one colour over the shared columns, not
+    equal to the row above or below, and not a row both shots hold that
+    repeats more than 32 times in either one's body."""
+    base = max(lo - 1, 0)
+    band = visible_band(base, hi + 1, x0, x1, pair)
+    if band.shape[0] < 3 or band.shape[1] < 2:
+        return 0
     flat = band.reshape(band.shape[0], -1)
     uniform = (band == band[:, :1]).all(axis=(1, 2))
     same_prev = np.zeros(len(flat), dtype=bool)
@@ -124,7 +128,7 @@ def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0:
     same_next = np.zeros(len(flat), dtype=bool)
     same_next[:-1] = same_prev[1:]
     keep = ~uniform & ~same_prev & ~same_next
-    first = (lo - max(lo - 1, 0)) * s
+    first = (lo - base) * s
     rows_px = keep[first : first + (hi - lo) * s].copy()
     counts = []
     for t in pair:
@@ -133,11 +137,13 @@ def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0:
         for c0, c1 in covered(t, BARS):
             body[max(c0 - a, 0) : max(min(c1, b) - a, 0)] = False
         c: dict[bytes, int] = {}
-        for i, k in enumerate(row_keys(a, b, x0, x1)):
+        for i, row in enumerate(visible_band(a, b, x0, x1, pair)):
             if body[i // s]:
+                k = row.tobytes()
                 c[k] = c.get(k, 0) + 1
         counts.append(c)
-    for i, k in enumerate(row_keys(lo, lo + rows_px.size // s, x0, x1)[: rows_px.size]):
+    for i, row in enumerate(band[first : first + rows_px.size]):
+        k = row.tobytes()
         if counts[0].get(k, 0) and counts[1].get(k, 0) and max(counts[0][k], counts[1][k]) > 32:
             rows_px[i] = False
     free_px = np.repeat(free, s)[: rows_px.size]
