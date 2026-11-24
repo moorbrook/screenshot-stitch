@@ -156,7 +156,6 @@ fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) 
     Ok(best)
 }
 
-/// Groups `shots`, which must be sorted by name.
 /// Each kept shot's place in content order, found once with one sort. A
 /// pair of one size is compared in that order, so that the matcher's
 /// tie-breaks do not follow the names.
@@ -179,6 +178,7 @@ fn content_rank(shots: &[Shot], kept: &[usize]) -> Vec<usize> {
     rank
 }
 
+/// Groups `shots`, which must be sorted by name.
 /// # Errors
 /// Only on arithmetic overflow in a placement.
 pub fn scan(shots: &[Shot]) -> Result<Report> {
