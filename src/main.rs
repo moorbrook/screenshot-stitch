@@ -72,12 +72,15 @@ fn main() -> Result<()> {
 }
 
 fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> Result<()> {
+    // Checked on the argument as given: Path drops a trailing "/" or "/.".
+    let last = output
+        .as_os_str()
+        .as_encoded_bytes()
+        .rsplit(|&b| std::path::is_separator(char::from(b)))
+        .next()
+        .unwrap_or_default();
     ensure!(
-        !output
-            .as_os_str()
-            .as_encoded_bytes()
-            .last()
-            .is_some_and(|&b| std::path::is_separator(char::from(b))),
+        !matches!(last, b"" | b"." | b".."),
         "{} names a folder; give a file name",
         output.display()
     );
