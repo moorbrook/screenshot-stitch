@@ -1,0 +1,44 @@
+[package]
+name = "screenshot-stitch-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+afl = { version = "0.18", optional = true }
+arbitrary = { version = "1", features = ["derive"] }
+anyhow = "1"
+png = "0.18"
+screenshot-stitch = { path = ".." }
+
+[[bin]]
+name = "raw_plan"
+path = "fuzz_targets/raw_plan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_names"
+path = "fuzz_targets/scan_names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crop_rebuild"
+path = "fuzz_targets/crop_rebuild.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+
+[features]
+default = ["libfuzzer"]
+libfuzzer = ["dep:libfuzzer-sys"]
+afl = ["dep:afl"]

@@ -52,6 +52,22 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```
 
+### Fuzzing
+
+`fuzz/` holds three cargo-fuzz targets that share one generator (`fuzz/fuzz_targets/gen.rs`, a random text page cut into 2-5 shuffled overlapping shots):
+
+- `crop_rebuild`: the shots stitch back to the page pixel for pixel, unless an overlap is below the documented minimum; another input order gives the same image; an exact duplicate leaves the scan groups unchanged.
+- `raw_plan`: random small frames never panic, and every frame is placed once inside the canvas.
+- `scan_names`: no shot is in two report lists, and renaming the shots changes nothing but the names.
+
+Run each for about 10 minutes before landing a change to `matcher`, `prefilter`, `fixed_header_footer`, `scan` or `place`:
+
+```sh
+cd fuzz && cargo +nightly fuzz run -s none <target> -- -max_total_time=600
+```
+
+On macOS, `-s none` is required: AddressSanitizer deadlocks at start-up (it spins in `AsanInitFromRtl`), so a sanitized target never reaches its first input. On Linux, the default sanitizer works. `cargo afl build --release --no-default-features --features afl` builds the same targets for AFL++.
+
 ## Landing
 
 Commit on `work/<issue>` in your own worktree, then `swarm pr <issue>` and `swarm land <issue>`. Kata project `screenshot-stitch`. No GitHub CI. Scripts are bun TypeScript; Python only through `uv run`.

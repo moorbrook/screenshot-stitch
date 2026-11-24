@@ -1,0 +1,210 @@
+//! A synthetic scrolling page cut into overlapping shots, and the image a
+//! correct stitch of those shots must produce.
+#![allow(dead_code, clippy::all, clippy::pedantic)]
+use screenshot_stitch::{Frame, Pixel};
+
+pub const BG: Pixel = [250, 250, 250, 255];
+
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+pub type Rows = Vec<Vec<Pixel>>;
+
+pub fn page(rng: &mut Rng, width: usize, height: usize) -> Rows {
+    (0..height)
+        .map(|_| {
+            let mut row = vec![BG; width];
+            if rng.below(6) > 0 {
+                let mut x = 6 + rng.below(30);
+                while x + 12 < width {
+                    let shade = (rng.below(4) * 60) as u8;
+                    let len = 2 + rng.below(9);
+                    row[x..x + len].fill([shade, 7, 30, 255]);
+                    x += len + 1 + rng.below(25);
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+pub fn bar(kind: u8, k: usize, width: usize) -> Vec<Pixel> {
+    (0..width).map(|c| [kind, k as u8 * 17, (c * 7 % 251) as u8, 255]).collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct Cut {
+    pub x: usize,
+    pub w: usize,
+    pub y: usize,
+    pub h: usize,
+}
+
+#[derive(Debug)]
+pub struct Case {
+    pub seed: u64,
+    pub page_width: usize,
+    pub header: usize,
+    pub footer: usize,
+    /// In scroll order.
+    pub cuts: Vec<Cut>,
+    /// Input position of each cut.
+    pub order: Vec<usize>,
+}
+
+pub fn case(bytes: &[u8]) -> Case {
+    let mut b = bytes.iter().copied().chain(std::iter::repeat(0));
+    let mut byte = || usize::from(b.next().unwrap_or(0));
+    let seed = (0..8).fold(0u64, |s, _| (s << 8) | byte() as u64) | 1;
+    // One case in two is wide enough for the prefilter (narrow frame >= 382).
+    let page_width = if byte() % 2 == 0 { 80 + byte() * 220 / 256 } else { 400 + byte() * 500 / 256 };
+    let n = 2 + byte() % 4;
+    let header = byte() % 4;
+    let footer = byte() % 4;
+    let mut cuts: Vec<Cut> = Vec::new();
+    for i in 0..n {
+        let w = 40 + byte() * (page_width - 40) / 255;
+        let x = byte() * (page_width - w) / 255;
+        let mut h = 6 + byte() * 114 / 255;
+        let y = match cuts.last() {
+            None => 0,
+            Some(prev) => {
+                let y = prev.y + 1 + byte() * prev.h / 255;
+                if y + h <= prev.y + prev.h {
+                    h = prev.y + prev.h + 1 - y;
+                }
+                y
+            }
+        };
+        let _ = i;
+        cuts.push(Cut { x, w, y, h });
+    }
+    // Fisher-Yates from the input bytes.
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        order.swap(i, byte() % (i + 1));
+    }
+    Case { seed, page_width, header, footer, cuts, order }
+}
+
+pub fn page_of(c: &Case) -> Rows {
+    let height = c.cuts.iter().map(|k| k.y + k.h).max().unwrap_or(0);
+    page(&mut Rng(c.seed), c.page_width, height)
+}
+
+pub fn shot(c: &Case, page: &Rows, k: &Cut) -> Frame {
+    let mut px = Vec::new();
+    for i in 0..c.header {
+        px.extend(bar(201, i, k.w));
+    }
+    for row in &page[k.y..k.y + k.h] {
+        px.extend_from_slice(&row[k.x..k.x + k.w]);
+    }
+    for i in 0..c.footer {
+        px.extend(bar(202, i, k.w));
+    }
+    Frame::new(k.w, px).expect("frame")
+}
+
+/// Frames in input (shuffled) order.
+pub fn frames(c: &Case, page: &Rows) -> Vec<Frame> {
+    let mut slots: Vec<Option<Frame>> = (0..c.cuts.len()).map(|_| None).collect();
+    for (k, &pos) in c.cuts.iter().zip(&c.order) {
+        slots[pos] = Some(shot(c, page, k));
+    }
+    slots.into_iter().map(|f| f.expect("slot")).collect()
+}
+
+fn uniform(r: &[Pixel]) -> bool {
+    r.iter().all(|p| *p == r[0])
+}
+
+/// Why plan may refuse this case, if it may: a consecutive pair whose
+/// overlap or shared columns fall below the documented minimum.
+pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
+    for (i, p) in c.cuts.windows(2).enumerate() {
+        let (a, b) = (&p[0], &p[1]);
+        let lo = a.x.max(b.x);
+        let hi = (a.x + a.w).min(b.x + b.w);
+        let narrow = a.w.min(b.w);
+        if hi <= lo || hi - lo < narrow.div_ceil(2).max(2) {
+            return Some(format!("pair {i}: shared columns {}", hi.saturating_sub(lo)));
+        }
+        let win = |r: usize| &page[r][lo..hi];
+        // Informative within one frame's body: not uniform, and not equal
+        // to a neighbour inside that frame.
+        let inf = |k: &Cut, r: usize| {
+            !uniform(win(r))
+                && (r == k.y || win(r - 1) != win(r))
+                && (r + 1 == k.y + k.h || win(r + 1) != win(r))
+        };
+        let rows = b.y..a.y + a.h;
+        let in_a = rows.clone().filter(|&r| inf(a, r)).count();
+        let in_b = rows.clone().filter(|&r| inf(b, r)).count();
+        let matched = rows.filter(|&r| inf(a, r) && inf(b, r)).count();
+        if matched < 3 || matched * 5 < in_a.max(in_b) * 4 {
+            return Some(format!("pair {i}: {matched} matched of {in_a}/{in_b} informative"));
+        }
+    }
+    None
+}
+
+/// The documented result: header from the first shot, each page row from
+/// the lowest-starting shot that holds it, footer from the last shot, and
+/// the first shot's edge background elsewhere.
+pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
+    let left = c.cuts.iter().map(|k| k.x).min().unwrap_or(0);
+    let right = c.cuts.iter().map(|k| k.x + k.w).max().unwrap_or(0);
+    let width = right - left;
+    let first = &c.cuts[0];
+    let last = &c.cuts[c.cuts.len() - 1];
+    // Commonest left/right edge colour of the first shot's body rows.
+    let mut counts: Vec<(Pixel, usize)> = Vec::new();
+    let mut bg = page[first.y][first.x];
+    let mut most = 0;
+    for r in first.y..first.y + first.h {
+        for color in [page[r][first.x], page[r][first.x + first.w - 1]] {
+            let n = match counts.iter_mut().find(|(p, _)| *p == color) {
+                Some(e) => {
+                    e.1 += 1;
+                    e.1
+                }
+                None => {
+                    counts.push((color, 1));
+                    1
+                }
+            };
+            if n > most {
+                most = n;
+                bg = color;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let put = |row: &[Pixel], x: usize| {
+        let mut full = vec![bg; width];
+        full[x - left..x - left + row.len()].copy_from_slice(row);
+        full
+    };
+    for i in 0..c.header {
+        out.push(put(&bar(201, i, first.w), first.x));
+    }
+    for r in first.y..last.y + last.h {
+        let k = c.cuts.iter().rev().find(|k| k.y <= r).expect("cover");
+        out.push(put(&page[r][k.x..k.x + k.w], k.x));
+    }
+    for i in 0..c.footer {
+        out.push(put(&bar(202, i, last.w), last.x));
+    }
+    (width, out)
+}
