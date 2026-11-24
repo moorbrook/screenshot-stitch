@@ -44,9 +44,14 @@ const median = (xs: number[]): number => {
 };
 
 const sides: Record<string, () => { ms: number; stderr: string }> = {
-  stitch: () => timed([stitch, "--timings", "-o", out, top, bottom]),
+  // stitch keeps an existing output, so each run gets a fresh name; the
+  // removal stays outside the timing.
+  stitch: () => {
+    rmSync(out, { force: true });
+    return timed([stitch, "--timings", "-o", out, top, bottom]);
+  },
 };
-if (prototype !== undefined) sides.prototype = () => timed(["uv", "run", prototype, top, bottom, out]);
+if (prototype !== undefined) sides.prototype = () => timed(["uv", "run", prototype, top, bottom, join(scratch, "prototype.png")]);
 
 for (const run of Object.values(sides)) run(); // warm caches, uv env and page cache
 const wall: Record<string, number[]> = {};
