@@ -169,6 +169,15 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
         .collect::<Vec<_>>()
         .into_par_iter()
         .map(|(a, b)| {
+            // A pair of one size is compared in content order, so that the
+            // matcher's tie-breaks do not follow the names.
+            let size = |i: usize| (shots[i].signature.width(), shots[i].signature.height());
+            let content = |i: usize| shots[i].signature.content();
+            let (a, b) = if size(a) == size(b) && content(b) < content(a) {
+                (b, a)
+            } else {
+                (a, b)
+            };
             let (sa, sb) = (&shots[a].signature, &shots[b].signature);
             let (header, footer) = fixed_header_footer(&[sa, sb]);
             let found = matcher::pair(
@@ -213,7 +222,8 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
                 report.weak.push(join(shots, from, to, &e));
             }
         }
-        for (inner, outer, e) in containments(shots, p) {
+        let (candidates, live) = containments(shots, p);
+        for &(inner, outer, e) in &candidates[..live] {
             let columns_inside = e.width == shots[inner].signature.width();
             let strong = e.score >= CONTAIN_FLOOR && e.score * 100 >= e.evidence * CONTAIN_PERCENT;
             if strong && columns_inside {
@@ -332,34 +342,27 @@ fn names(shots: &[Shot], ids: &[usize]) -> Vec<String> {
     ids.iter().map(|&i| shots[i].name.clone()).collect()
 }
 
-/// The pair's two containment placements as (inner, outer, edge). Two
-/// shots of one size lie inside each other alike (B inside A at dx is A
-/// inside B at -dx, with dy 0), and which slot the matcher fills follows the
-/// argument order, so such a pair is oriented by content and keeps only its
-/// stronger placement.
-fn containments(shots: &[Shot], p: &Pair) -> Vec<(usize, usize, Edge)> {
+/// The pair's containment placements as (inner, outer, edge), and how many
+/// there are. Two shots of one size lie inside each other alike (B inside A
+/// at dx is A inside B at -dx, with dy 0), so such a pair, which scan
+/// compares in content order, is reported once with the first in content
+/// order inside: its stronger placement, the matcher's own on a tie.
+fn containments(shots: &[Shot], p: &Pair) -> ([(usize, usize, Edge); 2], usize) {
     let both = [(p.b, p.a, p.whole[2]), (p.a, p.b, p.whole[3])];
     let (sa, sb) = (&shots[p.a].signature, &shots[p.b].signature);
     if (sa.width(), sa.height()) != (sb.width(), sb.height()) {
-        return both.to_vec();
+        return (both, 2);
     }
-    let (inner, outer) = if sa.content() <= sb.content() {
-        (p.a, p.b)
-    } else {
-        (p.b, p.a)
-    };
-    let oriented = both.map(|(i, _, e)| {
-        if i == inner {
-            e
-        } else {
-            Edge { dx: -e.dx, ..e }
+    let (inside, around) = (p.whole[3], p.whole[2]);
+    let best = if (around.score, around.evidence) > (inside.score, inside.evidence) {
+        Edge {
+            dx: -around.dx,
+            ..around
         }
-    });
-    let best = oriented
-        .into_iter()
-        .max_by_key(|e| (e.score, e.evidence, Reverse(e.dx.unsigned_abs()), e.dx))
-        .unwrap_or_default();
-    vec![(inner, outer, best)]
+    } else {
+        inside
+    };
+    ([(p.a, p.b, best), both[1]], 1)
 }
 
 fn contained(shots: &[Shot], inner: usize, outer: usize, e: &Edge) -> Contained {
