@@ -76,7 +76,11 @@ $("post").innerHTML = p;
 
 const overlay = $("overlay");
 overlay.dataset.fixed = "modal";
-// Opens once, a screen and a half down, and stays open.
-function maybeOpen() { if (scrollY > 1.5 * innerHeight) overlay.style.display = "block"; }
+// Opens once, a screen and a half down (or halfway, on a page too short for
+// that), and stays open.
+function maybeOpen() {
+  const range = document.documentElement.scrollHeight - innerHeight;
+  if (scrollY > Math.min(1.5 * innerHeight, range / 2)) overlay.style.display = "block";
+}
 addEventListener("scroll", maybeOpen, { passive: true });
 </script></body></html>
