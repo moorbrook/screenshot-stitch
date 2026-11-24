@@ -572,33 +572,6 @@ fn near_clusters(
             rest.remove(0);
             continue;
         }
-        // A centre of the whole bucket is linked to `first`, so the classes
-        // linked to it are the candidates, tried in order: the first that
-        // is near every other class is the centre, wherever it falls in the
-        // order. Each is compared first with the classes not linked to
-        // `first`, which rule candidates out fastest, and a class that
-        // fails a candidate is no centre either. Row hashes rule a pair out
-        // before any pixel comparison.
-        let order: Vec<usize> = (0..others.len())
-            .filter(|&k| !matched[k])
-            .chain((0..others.len()).filter(|&k| matched[k]))
-            .collect();
-        let mut dead = vec![false; others.len()];
-        for k in (0..others.len()).filter(|&k| matched[k]) {
-            if dead[k] {
-                continue;
-            }
-            let c = others[k];
-            let fails = order
-                .iter()
-                .find(|&&j| j != k && !(possible(c, others[j]) && near(c, others[j])));
-            let Some(&j) = fails else {
-                out.push((rest.clone(), Some(c)));
-                return out;
-            };
-            dead[k] = true;
-            dead[j] = true;
-        }
         let mut parts = vec![(0..rest.len()).collect::<Vec<_>>()];
         for keys in keyings {
             if parts.len() == 1 {
@@ -606,6 +579,34 @@ fn near_clusters(
             }
         }
         if parts.len() == 1 {
+            // A centre is near every class, so it shares a key with each and
+            // a bucket with one never splits above. It is linked to `first`,
+            // so the classes linked to `first` are the candidates, tried in
+            // order: the first that is near every other class is the centre,
+            // wherever it falls in the order. Each is compared first with the
+            // classes not linked to `first`, which rule candidates out
+            // fastest, and a class that fails a candidate is no centre
+            // either. Row hashes rule a pair out before any pixel comparison.
+            let order: Vec<usize> = (0..others.len())
+                .filter(|&k| !matched[k])
+                .chain((0..others.len()).filter(|&k| matched[k]))
+                .collect();
+            let mut dead = vec![false; others.len()];
+            for k in (0..others.len()).filter(|&k| matched[k]) {
+                if dead[k] {
+                    continue;
+                }
+                let c = others[k];
+                let fails = order
+                    .iter()
+                    .find(|&&j| j != k && !(possible(c, others[j]) && near(c, others[j])));
+                let Some(&j) = fails else {
+                    out.push((rest.clone(), Some(c)));
+                    return out;
+                };
+                dead[k] = true;
+                dead[j] = true;
+            }
             parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
         }
         if parts.len() > 1 {
