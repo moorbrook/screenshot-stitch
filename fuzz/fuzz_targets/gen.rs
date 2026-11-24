@@ -265,13 +265,27 @@ pub fn repeats(c: &Case) -> bool {
         && Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15).below(2) == 0
 }
 
-/// Lengthens the last cut so that it extends below the one above by more
-/// than their overlap, which leaves room to repeat the overlap at its bottom
-/// with a row above the copy that only the last shot shows. The last cut has
-/// no cut below it, so the cuts stay in order.
+/// Whether the repeated passage goes at the top edge rather than the
+/// bottom: a high bit of its own output, since the low bit of the first
+/// output repeats the one [`repeats`] drew.
+fn at_top(c: &Case) -> bool {
+    (Rng(c.seed ^ 0x51ed_270b_27d4_eb2f).next() >> 40) & 1 == 0
+}
+
+/// Makes room for the repeated passage in the last two cuts. At the top,
+/// the copy of the upper shot's first rows over the overlap must not
+/// overlap its source, so the last cut starts at least half the upper cut
+/// down. Either way the last cut is lengthened to extend below the one
+/// above by more than their overlap, which leaves room at the bottom and a
+/// row beside the copy that only the last shot shows. The last cut has no
+/// cut below it, so the cuts stay in order.
 pub fn make_room(c: &mut Case) {
     let n = c.cuts.len();
+    let top = at_top(c);
     let (a, b) = (c.cuts[n - 2].clone(), &mut c.cuts[n - 1]);
+    if top {
+        b.y = b.y.max(a.y + a.h.div_ceil(2));
+    }
     let overlap = a.y + a.h - b.y;
     b.h = b.h.max(a.y + a.h - b.y + overlap + 1);
 }
@@ -289,8 +303,8 @@ pub fn repeat_passage(c: &Case, page: &mut Rows) {
     let n = c.cuts.len();
     let (a, b) = (&c.cuts[n - 2], &c.cuts[n - 1]);
     let overlap = a.y + a.h - b.y;
-    let mut rng = Rng(c.seed ^ 0x51ed_270b_27d4_eb2f);
-    let top = overlap <= b.y - a.y && rng.below(2) == 0;
+    let top = at_top(c);
+    assert!(!top || overlap <= b.y - a.y, "make_room leaves the top copy room");
     let (from, to) = if top { (a.y, b.y) } else { (b.y, b.y + b.h - overlap) };
     let cols = a.w.min(b.w);
     // The source rows are the upper shot's first rows or its last (the
@@ -299,6 +313,16 @@ pub fn repeat_passage(c: &Case, page: &mut Rows) {
     for k in 0..overlap {
         let passage: Vec<Pixel> = page[from + k][a.x..a.x + cols].to_vec();
         page[to + k][b.x..b.x + cols].copy_from_slice(&passage);
+    }
+    // The shots must differ at the opposite edge too, or a bar found there
+    // takes rows from the retry that restores this one. With the passage at
+    // the top, that edge is the bottom, where the lower shot's last row lies
+    // below the upper shot; with it at the bottom, the upper shot's first
+    // row lies above the lower one and outside the passage.
+    let (far_a, far_b) = if top { (a.y + a.h - 1, b.y + b.h - 1) } else { (a.y, b.y) };
+    if page[far_a][a.x..a.x + cols] == page[far_b][b.x..b.x + cols] {
+        let p = if top { &mut page[far_b][b.x] } else { &mut page[far_a][a.x] };
+        *p = [p[0] ^ 0x55, p[1] ^ 0xaa, p[2], 255];
     }
     // The apparent bar is to end at the passage: the next rows inward, the
     // upper shot's and the lower shot's, must differ, or the bar grows and
