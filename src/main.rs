@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use screenshot_stitch::{compose, plan, png_io, scan};
 use serde::Serialize;
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -122,13 +123,14 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let matched = Instant::now();
     let image = compose(&frames, &layout)?;
     let composed = Instant::now();
+    // Encoded first, so a forced replace rechecks the inputs after the slow
+    // part and only writing the bytes and the rename follow the check.
+    let mut png = Vec::new();
+    png_io::write_to(&mut png, &image, &metadata[0])?;
     if force {
-        // Again just before replacing: the folder may have changed meanwhile.
         check_output(output, shots, &identities, true)?;
     }
-    png_io::publish(output, force, |file| {
-        png_io::write_to(file, &image, &metadata[0])
-    })?;
+    png_io::publish(output, force, |mut file| Ok(file.write_all(&png)?))?;
     let end = Instant::now();
     if timings {
         eprintln!(
