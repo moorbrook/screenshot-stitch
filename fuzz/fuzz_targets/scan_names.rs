@@ -102,11 +102,11 @@ fuzz_target!(|data: &[u8]| {
         let index = |name: &str| names.iter().position(|n| n == name).expect("known name");
         let canon = |name: &str| class[index(name)];
         // No shot has two exclusive dispositions: in a group, an unjoinable
-        // group, an ambiguity, or a duplicate's copies. A contained shot may
-        // lie inside several shots, and an ambiguity may name it, so
-        // containment only excludes groups and copies.
+        // group, or a duplicate's copies. A contained shot may lie inside
+        // several shots, and a containment conflict names shots that can
+        // still be grouped, so containment only excludes groups and copies,
+        // and ambiguities count only for coverage.
         let mut listed: Vec<usize> = report.groups.iter().flat_map(|g| g.shots.iter().map(|s| index(s))).collect();
-        listed.extend(report.ambiguous.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
         listed.extend(report.unjoinable.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
         listed.extend(report.duplicates.iter().flat_map(|d| d.copies.iter().map(|s| index(s))));
         let mut unique = listed.clone();
@@ -122,9 +122,12 @@ fuzz_target!(|data: &[u8]| {
         for x in &report.contained {
             assert!(!grouped.contains(&index(&x.inner)), "a contained shot is grouped: {}", canonical(report, &canon));
         }
-        // With contained and kept shots, every shot is accounted for
-        // unless scan may omit one.
-        if omit.is_none() {
+        // With contained, ambiguous and kept shots, every shot is accounted
+        // for unless scan may omit one. Dropping a near duplicate can break
+        // the chain the overlaps were measured on, so not then.
+        let near = report.duplicates.iter().any(|d| !d.exact);
+        if omit.is_none() && !near {
+            unique.extend(report.ambiguous.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
             unique.extend(report.contained.iter().map(|x| index(&x.inner)));
             unique.extend(report.duplicates.iter().map(|d| index(&d.kept)));
             unique.sort();

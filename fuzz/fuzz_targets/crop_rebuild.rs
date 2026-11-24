@@ -39,10 +39,14 @@ fuzz_target!(|data: &[u8]| {
     let page = page_of(&c);
     let frames = frames(&c, &page);
     let refusal = may_refuse(&c, &page);
+    // A body row that every shot shows at one screen row may become part of
+    // a fixed bar, which changes the documented pixels at a seam.
+    let exact = accidental_bar(&c, &page).is_none();
     let got = image(&frames);
     match (&got, &refusal) {
         (None, Some(_)) => {}
         (None, None) => panic!("refused a stitchable case: {c:?} {:?}", plan(&frames).err()),
+        (Some(_), _) if !exact => {}
         (Some(img), _) => {
             let (width, rows) = expected(&c, &page);
             assert_eq!((img.width(), img.height()), (width, rows.len()), "canvas size; refusal ok? {refusal:?}");
