@@ -376,7 +376,43 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
                 &shots[classes[j][0]].signature,
             )
         };
-        for (cluster, center) in near_clusters(classes.len(), near_pair) {
+        // Classes that could be near duplicates, by row hashes: every
+        // cluster lies inside one part, so each part is clustered alone and
+        // unrelated views never meet in the all-pairs fallback.
+        let n = classes.len();
+        let mut parent: Vec<usize> = (0..n).collect();
+        for i in 0..n {
+            for j in i + 1..n {
+                let (a, b) = (
+                    &shots[classes[i][0]].signature,
+                    &shots[classes[j][0]].signature,
+                );
+                if could_be_near(a, b) {
+                    let (ra, rb) = (root(&mut parent, i), root(&mut parent, j));
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for i in 0..n {
+            let r = root(&mut parent, i);
+            parts[r].push(i);
+        }
+        let found = parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .flat_map(|part| {
+                near_clusters(part.len(), |i, j| near_pair(part[i], part[j]))
+                    .into_iter()
+                    .map(|(cluster, center)| {
+                        (
+                            cluster.iter().map(|&i| part[i]).collect::<Vec<_>>(),
+                            center.map(|c| part[c]),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            });
+        for (cluster, center) in found {
             let members: Vec<usize> = cluster
                 .iter()
                 .flat_map(|&c| classes[c].iter().copied())
@@ -533,8 +569,31 @@ fn near_clusters(
     out
 }
 
+/// Whether two same-size signatures can be near duplicates, from row hashes
+/// alone. A row whose hash differs is unequal, so it is informative and not
+/// matched. With d such rows and P = [`NEAR_PERCENT`], a match needs
+/// 100 same >= P (same + d) with same <= height - d, so
+/// 100 d <= (100 - P) height.
+fn could_be_near(a: &Signature, b: &Signature) -> bool {
+    let (width, height) = (a.width(), a.height());
+    let limit = height * (100 - NEAR_PERCENT);
+    let mut differ = 0;
+    for y in 0..height {
+        if a.prefix(y, width) != b.prefix(y, width) {
+            differ += 1;
+            if differ * 100 > limit {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn near_duplicate(a: &Signature, b: &Signature) -> bool {
     let (width, height) = (a.width(), a.height());
+    if !could_be_near(a, b) {
+        return false;
+    }
     let counts = |s: &Signature| {
         let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
         for y in 0..height {
