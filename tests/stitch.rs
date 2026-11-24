@@ -1142,3 +1142,35 @@ fn two_versions_of_one_page_are_refused_quickly() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_badge_below_blank_rows_is_drawn_from_the_lower_shot() -> Result<()> {
+    // The overlap opens with blank rows both shots share; the upper shot
+    // then has a badge in the overlap's lower half. Blank rows are no
+    // chrome of the lower shot, so the badge is not drawn back over the
+    // lower shot's clean copy.
+    let window = Window::new(420, 300, 1000);
+    let mut page = window.page[..300].to_vec();
+    for row in &mut page[100..180] {
+        row.fill(PAGE_BG);
+    }
+    let shot = |rows: std::ops::Range<usize>, badge: bool| {
+        let mut rows: Vec<Vec<Pixel>> = page[rows].to_vec();
+        if badge {
+            for row in &mut rows[180..186] {
+                row[300..340].fill([220, 40, 40, 255]);
+            }
+        }
+        Frame::new(420, rows.into_iter().flatten().collect())
+    };
+    let frames = [shot(0..240, true)?, shot(100..300, false)?];
+    let image = compose(&frames, &plan(&frames)?)?;
+    assert_eq!(image.height(), 300, "canvas height");
+    for y in 180..186 {
+        assert!(
+            image.row(y) == page[y].as_slice(),
+            "row {y}: the upper shot's badge was drawn over the lower shot"
+        );
+    }
+    Ok(())
+}
