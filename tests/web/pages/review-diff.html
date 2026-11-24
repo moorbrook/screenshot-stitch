@@ -58,13 +58,13 @@ const WORDS = ("the a of to and in for with on by from over under after before e
   "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
 const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
 const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
-// Marks a sticky element data-fixed=<kind> while it is stuck to the window.
+// Marks a sticky element data-fixed=<kind> while it is off its place in the
+// page: stuck to the window, or being pushed out by the end of its container.
 function markStuck(el, kind) {
-  const top = parseFloat(getComputedStyle(el).top) || 0;
   const natural = el.getBoundingClientRect().top + scrollY;
   const update = () => {
-    const stuck = natural - scrollY < top - 0.5 && Math.abs(el.getBoundingClientRect().top - top) < 1;
-    if (stuck) el.dataset.fixed = kind; else delete el.dataset.fixed;
+    const moved = Math.abs(el.getBoundingClientRect().top + scrollY - natural) > 0.5;
+    if (moved) el.dataset.fixed = kind; else delete el.dataset.fixed;
   };
   addEventListener("scroll", update, { passive: true });
   update();

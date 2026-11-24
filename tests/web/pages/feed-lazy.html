@@ -3,7 +3,7 @@
      step back up (data-fixed "header"), a "New posts" pill near the top in
      the middle of the feed (data-fixed "banner"), and photos that load lazily:
      a grey placeholder until the whole photo is in view, clear of the bar and
-     the pill, the picture from then on. A photo cut off at the bottom of one
+     the pill when they show, the picture from then on. A photo cut off at the bottom of one
      shot is a placeholder there and the picture in the next, so every loaded
      row is shown loaded somewhere. Content from ?seed=<n> (default 1). -->
 <html><head><meta charset="utf-8"><title>Feed</title><style>
@@ -94,11 +94,15 @@ function paint(c, seed) {
   }
 }
 const canvases = [...document.querySelectorAll("canvas[data-photo]")];
+// A photo loads once it is wholly in view below whatever overlay shows, with
+// room for a crop at either edge, so the shot that loads it shows every row.
 function load() {
+  let clear = 24;
+  for (const o of [$("top"), $("pill")]) if (getComputedStyle(o).display !== "none") clear = Math.max(clear, o.getBoundingClientRect().bottom + 24);
   for (const c of canvases) {
     if (c.dataset.done) continue;
     const r = c.getBoundingClientRect();
-    if (r.top >= 120 && r.bottom <= innerHeight - 24) {
+    if (r.top >= clear && r.bottom <= innerHeight - 24) {
       paint(c, photos[Number(c.dataset.photo)].seed);
       c.style.visibility = "visible";
       c.dataset.done = "1";
@@ -116,6 +120,6 @@ function chrome() {
   pill.style.display = y > 1400 && y < 3200 ? "block" : "none";
   last = y;
 }
-addEventListener("scroll", () => { load(); chrome(); }, { passive: true });
-load(); chrome();
+addEventListener("scroll", () => { chrome(); load(); }, { passive: true });
+chrome(); load();
 </script></body></html>

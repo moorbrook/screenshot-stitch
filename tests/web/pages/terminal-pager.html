@@ -83,9 +83,11 @@ $("log").innerHTML = lines.join("\n") + "\n(END)";
 $("tabs").dataset.fixed = "header";
 const status = $("status");
 status.dataset.fixed = "footer";
+// Log line i (from 0) spans page rows 40 + 19i to 59 + 19i; the window shows
+// the rows between the tab strip (34 px) and the status line (21 px).
 function where() {
-  const first = Math.max(1, Math.floor(scrollY / 19) + 1);
-  const last = Math.min(lines.length, Math.floor((scrollY + innerHeight - 66) / 19));
+  const first = Math.min(lines.length, Math.max(1, Math.ceil((scrollY - 6) / 19) + 1));
+  const last = Math.max(first, Math.min(lines.length, Math.floor((scrollY + innerHeight - 80) / 19) + 1));
   const pct = Math.round((100 * last) / lines.length);
   status.textContent = `${file} lines ${first}-${last}/${lines.length} ${pct}%`;
 }
