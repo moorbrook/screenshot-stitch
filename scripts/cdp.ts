@@ -40,7 +40,14 @@ export async function launch(scrollbars: boolean): Promise<Browser> {
     if (port === "") await Bun.sleep(100);
   }
   if (port === "") throw new Error("Chrome did not start");
-  const tab: unknown = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+  let tab: unknown;
+  try {
+    const signal = AbortSignal.timeout(COMMAND_MS);
+    tab = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT", signal })).json();
+  } catch (e) {
+    close();
+    throw e;
+  }
   if (typeof tab !== "object" || tab === null || !("webSocketDebuggerUrl" in tab) || typeof tab.webSocketDebuggerUrl !== "string")
     throw new Error("no debugger URL");
   const socket = new WebSocket(tab.webSocketDebuggerUrl);

@@ -46,7 +46,10 @@ const inputs = keyed.map((x, i) => {
 const run = Bun.spawnSync([stitch, "-o", out, ...inputs], { stderr: "pipe" });
 const stderr = run.stderr.toString().trim();
 // Only stitch's refusal to join is a decision; anything else is a failure.
-const outcome = run.exitCode === 0 ? "stitched" : /cannot join/.test(stderr) ? "refused" : "error";
+// The refusal's own line names two of the links; a decode or other error
+// does not take that shape, whatever the paths contain.
+const refusal = /^Error: cannot join \S*\/in-\d{3}\.png and \S*\/in-\d{3}\.png$/m;
+const outcome = run.exitCode === 0 ? "stitched" : refusal.test(stderr) ? "refused" : "error";
 const args = [join(import.meta.dir, "grade.py"), dir, expect, outcome];
 if (outcome === "stitched") args.push(out);
 const g = Bun.spawnSync(["uv", "run", "--quiet", ...args], { stderr: "pipe" });
