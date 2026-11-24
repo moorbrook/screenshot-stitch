@@ -104,9 +104,19 @@ def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0:
     not one colour over the shared columns, not equal to the row above or
     below, and not a row both shots hold that repeats more than 32 times in
     either one."""
-    band = truth[max(lo - 1, 0) * s : (hi + 1) * s, x0 * s : x1 * s]
+    band = truth[max(lo - 1, 0) * s : (hi + 1) * s, x0 * s : x1 * s].copy()
     if band.shape[0] < 3 or band.shape[1] < 2:
         return 0
+    # Pixels a side column hides in either shot are no evidence: they are
+    # set to one colour, so a row is judged on what both shots show.
+    base = max(lo - 1, 0)
+    for t in pair:
+        for r in t["fixed"]:
+            c = clip(t, r) if r["kind"] == "side" else None
+            if c is None or c[3] <= x0 or c[2] >= x1:
+                continue
+            ra, rb = (t["y"] + c[0] - base) * s, (t["y"] + c[1] - base) * s
+            band[max(ra, 0) : max(rb, 0), (max(c[2], x0) - x0) * s : (min(c[3], x1) - x0) * s] = 0
     flat = band.reshape(band.shape[0], -1)
     uniform = (band == band[:, :1]).all(axis=(1, 2))
     same_prev = np.zeros(len(flat), dtype=bool)
@@ -119,9 +129,13 @@ def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0:
     counts = []
     for t in pair:
         a, b = rows(t)
+        body = np.ones(b - a, dtype=bool)
+        for c0, c1 in covered(t, BARS):
+            body[max(c0 - a, 0) : max(min(c1, b) - a, 0)] = False
         c: dict[bytes, int] = {}
-        for k in row_keys(a, b, x0, x1):
-            c[k] = c.get(k, 0) + 1
+        for i, k in enumerate(row_keys(a, b, x0, x1)):
+            if body[i // s]:
+                c[k] = c.get(k, 0) + 1
         counts.append(c)
     for i, k in enumerate(row_keys(lo, lo + rows_px.size // s, x0, x1)[: rows_px.size]):
         if counts[0].get(k, 0) and counts[1].get(k, 0) and max(counts[0][k], counts[1][k]) > 32:
@@ -211,8 +225,20 @@ def paste(shot: dict, kind: str) -> None:
 # Each output row comes from one shot (the lowest-starting shot that holds
 # it, as later shots are drawn whole from where they start); columns outside
 # that shot's crop take stitch's background fill, which is not judged.
+def body_start(t: dict) -> int:
+    """Where a shot starts supplying rows: below a header at its top, which
+    stitch keeps only from the first shot."""
+    start = rows(t)[0]
+    if t is not first:
+        for c0, c1 in sorted(covered(t, {"header"})):
+            if c0 <= start < c1:
+                start = c1
+    return start
+
+
 def owner_of(r: int) -> dict | None:
-    return max((t for t in shots if rows(t)[0] <= r < rows(t)[1]), key=lambda t: rows(t)[0], default=None)
+    holders = [t for t in shots if body_start(t) <= r < rows(t)[1]] or [t for t in shots if rows(t)[0] <= r < rows(t)[1]]
+    return max(holders, key=body_start, default=None)
 
 
 for r in range(y0, y1):
