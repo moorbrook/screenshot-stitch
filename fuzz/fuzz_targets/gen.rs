@@ -129,13 +129,6 @@ fn uniform(r: &[Pixel]) -> bool {
     r.iter().all(|p| *p == r[0])
 }
 
-/// Why plan may refuse this case, if it may: a consecutive pair whose
-/// overlap or shared columns fall below the documented minimum, or a true
-/// canvas over the documented limits.
-pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
-    accidental_bar(c, page).or_else(|| shortfall(c, page, 3))
-}
-
 /// A body row that every shot shows at the same screen row, over the
 /// columns they share at the left: fixed-bar detection may take it, and
 /// the rows beyond it that also agree, for a bar, which shrinks the
@@ -157,8 +150,118 @@ pub fn accidental_bar(c: &Case, page: &Rows) -> Option<String> {
     None
 }
 
+/// Verify a selected strip directly from the frame pixels. Each frame shows
+/// rows ending at the same inner edge, measured against a longest view.
+fn shared_strip(frames: &[Frame], heights: &[usize], bottom: bool) -> bool {
+    if frames
+        .iter()
+        .zip(heights)
+        .any(|(f, &h)| h == 0 || h > f.height() / 3)
+    {
+        return false;
+    }
+    let longest = *heights.iter().max().expect("frames");
+    heights
+        .iter()
+        .enumerate()
+        .filter(|&(_, &h)| h == longest)
+        .any(|(r, _)| {
+            let reference = &frames[r];
+            let mut previous_colours = Vec::new();
+            let mut ink = false;
+            for (i, frame) in frames.iter().enumerate().filter(|(i, _)| *i != r) {
+                let h = heights[i];
+                if longest - h > 64 {
+                    return false;
+                }
+                let min_w = frame.width().min(reference.width()).div_ceil(2).max(2);
+                let left = (frame.width() - min_w) as isize;
+                let right = (reference.width() - min_w) as isize;
+                let mut matched = false;
+                let mut colours = Vec::new();
+                for dx in -left..=right {
+                    let x = (-dx).max(0) as usize;
+                    let rx = dx.max(0) as usize;
+                    let w = (frame.width() - x).min(reference.width() - rx);
+                    let row = |f: &Frame, k| if bottom { f.height() - 1 - k } else { k };
+                    if !(0..h).all(|k| {
+                        frame.row(row(frame, k))[x..x + w]
+                            == reference.row(row(reference, longest - h + k))[rx..rx + w]
+                    }) {
+                        continue;
+                    }
+                    matched = true;
+                    let colour = frame.row(row(frame, 0))[x];
+                    ink |= previous_colours.iter().any(|&p| p != colour);
+                    for k in 0..h {
+                        let pixels = &frame.row(row(frame, k))[x..x + w];
+                        ink |= !uniform(pixels) || pixels[0] != colour;
+                    }
+                    if !colours.contains(&colour) {
+                        colours.push(colour);
+                    }
+                    if ink {
+                        break;
+                    }
+                }
+                previous_colours.extend(colours);
+                if !matched {
+                    return false;
+                }
+            }
+            ink
+        })
+}
+
+/// Body rows consumed by the selected fixed bars, in true scroll order.
+pub fn shifted_bodies(c: &Case, frames: &[Frame]) -> Option<Vec<Cut>> {
+    let signatures: Vec<_> = frames
+        .iter()
+        .map(|f| screenshot_stitch::Signature::new(f).expect("signature"))
+        .collect();
+    let bars = screenshot_stitch::fixed_bars(&signatures.iter().collect::<Vec<_>>());
+    for (bottom, actual) in [(false, c.header), (true, c.footer)] {
+        let heights: Vec<_> = bars.iter().map(|&(h, f)| if bottom { f } else { h }).collect();
+        if heights.iter().any(|&h| h > actual) && !shared_strip(frames, &heights, bottom) {
+            return None;
+        }
+    }
+    let bodies: Vec<_> = c
+        .cuts
+        .iter()
+        .zip(&c.order)
+        .map(|(cut, &input)| {
+            let (top, bottom) = bars[input];
+            let head = top.saturating_sub(c.header);
+            let foot = bottom.saturating_sub(c.footer);
+            Cut {
+                y: cut.y + head,
+                h: cut.h.saturating_sub(head + foot),
+                ..*cut
+            }
+        })
+        .collect();
+    bodies
+        .iter()
+        .zip(&c.cuts)
+        .any(|(body, cut)| body.h < cut.h)
+        .then_some(bodies)
+}
+
+/// Check the true joins again after a detected strip takes generated body rows.
+pub fn shifted_bar_shortfall(bodies: &[Cut], page: &Rows) -> Option<String> {
+    if bodies.iter().any(|k| k.h == 0)
+        || bodies
+            .windows(2)
+            .any(|p| p[0].y >= p[1].y || p[0].y + p[0].h >= p[1].y + p[1].h)
+    {
+        return Some("shifted bar removes a body's extension".into());
+    }
+    overlap_shortfall(bodies, page, 3)
+}
+
 /// Why scan may leave a shot out of every report list, if it may: a
-/// consecutive pair short of scan's join floor, as for [`may_refuse`].
+/// consecutive pair short of scan's join floor, as for the stitch overlap checks.
 pub fn scan_may_omit(c: &Case, page: &Rows) -> Option<String> {
     shortfall(c, page, screenshot_stitch::scan::JOIN_FLOOR)
 }
@@ -172,13 +275,17 @@ pub fn canvas(c: &Case) -> (usize, usize) {
     (right - left, c.header + last.y + last.h - first.y + c.footer)
 }
 
-fn shortfall(c: &Case, page: &Rows, floor: usize) -> Option<String> {
+pub fn shortfall(c: &Case, page: &Rows, floor: usize) -> Option<String> {
     let (width, height) = canvas(c);
     let placed: usize = c.cuts.iter().map(|k| k.w * (c.header + k.h + c.footer)).sum();
     if width * height > screenshot_stitch::png_io::MAX_PIXELS || width * height > 4 * placed {
         return Some(format!("canvas {width}x{height} for {placed} placed pixels"));
     }
-    for (i, p) in c.cuts.windows(2).enumerate() {
+    overlap_shortfall(&c.cuts, page, floor)
+}
+
+fn overlap_shortfall(cuts: &[Cut], page: &Rows, floor: usize) -> Option<String> {
+    for (i, p) in cuts.windows(2).enumerate() {
         let (a, b) = (&p[0], &p[1]);
         let lo = a.x.max(b.x);
         let hi = (a.x + a.w).min(b.x + b.w);

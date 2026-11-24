@@ -6,6 +6,7 @@ pub mod prefilter;
 pub mod scan;
 mod signature;
 
+pub use bars::fixed_bars;
 pub use matcher::Edge;
 pub use signature::Signature;
 
