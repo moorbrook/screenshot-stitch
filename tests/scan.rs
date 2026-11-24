@@ -482,6 +482,99 @@ fn contained_shots_and_stitched_output_are_reported() -> Result<()> {
 }
 
 #[test]
+fn part_mode_writes_both_sides_of_a_break_pixel_for_pixel() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let content = page(&mut Rng(213), W, 600, 19);
+    let paths: Vec<_> = ["z", "m", "b", "a", "q"]
+        .map(|name| dir.path().join(format!("{name}.png")))
+        .into();
+    for (path, y) in paths.iter().zip([0, 90, 260, 350, 495]) {
+        let h = H.min(content.len() - y);
+        png_io::write(
+            path,
+            &frame(&content[y..y + h])?,
+            &png_io::Metadata::default(),
+        )?;
+    }
+    let out = dir.path().join("parts");
+    let result = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .arg("--parts")
+        .arg(&out)
+        .args(paths.iter().rev())
+        .output()?;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .lines()
+            .any(|line| line.starts_with("outside parts: ") && line.ends_with("/q.png")),
+        "isolated shot missing"
+    );
+    assert_eq!(
+        std::fs::read_dir(&out)?.count(),
+        2,
+        "expected two parts across the break"
+    );
+    let mut starts = Vec::new();
+    for name in ["part-001.png", "part-002.png"] {
+        let (image, _) = png_io::read(&out.join(name))?;
+        assert_eq!(
+            (image.width(), image.height()),
+            (W, H + 90),
+            "part dimensions"
+        );
+        let start = [0, 260]
+            .into_iter()
+            .find(|&y| (0..image.height()).all(|i| image.row(i) == content[y + i]))
+            .ok_or_else(|| anyhow::anyhow!("part differs from the source pixels"))?;
+        starts.push(start);
+    }
+    starts.sort_unstable();
+    assert_eq!(starts, [0, 260], "missing a side of the break");
+    Ok(())
+}
+
+#[test]
+fn split_fork_covers_both_branches_separately_under_renaming() -> Result<()> {
+    let mut rng = Rng(23);
+    let base = page(&mut rng, W, 300, 17);
+    let branch = page(&mut rng, W, 250, 19);
+    let mut other = crop(&base, 0, W, 90, H);
+    other[50..].clone_from_slice(&branch[..90]);
+    let rows = [&base[..H], &base[90..90 + H], &other, &base[180..300]];
+    for labels in [["z", "y", "x", "w"], ["a", "b", "c", "d"]] {
+        let shots = sorted(
+            rows.iter()
+                .zip(labels)
+                .map(|(r, n)| shot(n, r))
+                .collect::<Result<_>>()?,
+        );
+        let report = screenshot_stitch::scan::parts(&shots, 12)?;
+        assert!(!report.ambiguous.is_empty(), "fork was not reported");
+        let mut groups: Vec<_> = report
+            .groups
+            .iter()
+            .map(|g| {
+                g.shots
+                    .iter()
+                    .map(|n| labels.iter().position(|&label| label == n).unwrap_or(4))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        groups.sort();
+        assert_eq!(
+            groups,
+            [vec![0, 2], vec![1, 3]],
+            "fork branches must stay separate and cover all four shots"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn two_continuations_are_ambiguous() -> Result<()> {
     let mut rng = Rng(23);
     let content = page(&mut rng, W, 300, 17);

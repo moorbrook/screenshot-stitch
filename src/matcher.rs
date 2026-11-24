@@ -48,18 +48,107 @@ fn pair_with(a: &Body, b: &Body, prefilter: bool) -> Result<Placements> {
     if common < min_width || a.height < 3 || b.height < 3 {
         return Ok([Edge::default(); 4]);
     }
+    let candidates = prefilter
+        .then(|| {
+            prefilter::candidate_shifts(
+                a.sig.fingerprints(),
+                a.width,
+                b.sig.fingerprints(),
+                b.width,
+            )
+        })
+        .flatten();
+    pair_at_shifts(a, b, candidates.as_deref())
+}
+
+/// A crop can discard rows but cannot introduce a new pair of equal rows.
+/// At every accepted placement at least three nonuniform whole-frame window
+/// hashes therefore agree at a single vertical displacement. Count even
+/// repeated rows here: a crop can turn a repeated row into an informative one.
+pub(crate) fn scan_shifts(a: &Signature, b: &Signature) -> Result<Option<Vec<i64>>> {
+    let Some(mut shifts) =
+        prefilter::candidate_shifts(a.fingerprints(), a.width(), b.fingerprints(), b.width())
+    else {
+        return Ok(None);
+    };
+    if shifts.is_empty() {
+        return Ok(Some(shifts));
+    }
+    let a = a.body(0..a.height());
+    let b = b.body(0..b.height());
+    let powers = powers(a.width.min(b.width));
+    let mut heads = vec![usize::MAX; 4096];
+    let mut rows = vec![(0, usize::MAX); a.height];
+    let mut votes = vec![0u8; a.height + b.height];
+    let bucket = |key: u64| (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize;
+    let mut kept = Vec::new();
+    for dx in shifts.drain(..) {
+        let ax = usize::try_from(dx.max(0))?;
+        let bx = usize::try_from((-dx).max(0))?;
+        if ax >= a.width || bx >= b.width {
+            continue;
+        }
+        let width = (a.width - ax).min(b.width - bx);
+        if width < a.width.min(b.width).div_ceil(2).max(2) {
+            continue;
+        }
+        let (power, ones) = powers[width];
+        heads.fill(usize::MAX);
+        votes.fill(0);
+        for (y, key) in a.window(ax, width, power, ones).enumerate() {
+            if let Some(k) = key {
+                rows[y] = (k, std::mem::replace(&mut heads[bucket(k)], y));
+            }
+        }
+        // A crowded bucket is inconclusive. Let the full matcher decide
+        // instead of walking a quadratic list of colliding row hashes.
+        let mut probes = 0;
+        let probe_limit = a.height + b.height;
+        let possible = b
+            .window(bx, width, power, ones)
+            .enumerate()
+            .any(|(y, key)| {
+                let Some(k) = key else { return false };
+                let mut i = heads[bucket(k)];
+                while i != usize::MAX {
+                    probes += 1;
+                    if probes > probe_limit {
+                        return true;
+                    }
+                    let (other, next) = rows[i];
+                    if other == k {
+                        let count = &mut votes[b.height - y + i];
+                        *count += 1;
+                        if *count == 3 {
+                            return true;
+                        }
+                    }
+                    i = next;
+                }
+                false
+            });
+        if possible {
+            kept.push(dx);
+        }
+    }
+    Ok(Some(kept))
+}
+
+/// Cropping bars changes the evidence and the vertical placement, but the
+/// shared columns and the full-frame fingerprints stay the same.
+pub(crate) fn pair_at_shifts(a: &Body, b: &Body, candidates: Option<&[i64]>) -> Result<Placements> {
+    let common = a.width.min(b.width);
+    let min_width = common.div_ceil(2).max(2);
+    if common < min_width || a.height < 3 || b.height < 3 || candidates == Some(&[]) {
+        return Ok([Edge::default(); 4]);
+    }
     let powers = powers(common);
     let shifts = (a.width - min_width) + (b.width - min_width) + 1;
     let offset = i64::try_from(b.width - min_width)?;
-    let candidates = if prefilter {
-        prefilter::candidate_shifts(a.sig.fingerprints(), a.width, b.sig.fingerprints(), b.width)
-    } else {
-        None
-    };
     let tried: Vec<usize> = match candidates {
         Some(dxs) => dxs
-            .into_iter()
-            .filter_map(|dx| usize::try_from(dx + offset).ok())
+            .iter()
+            .filter_map(|&dx| usize::try_from(dx + offset).ok())
             .filter(|&s| s < shifts)
             .collect(),
         None => (0..shifts).collect(),
@@ -364,7 +453,7 @@ fn scan_offsets(
 
 /// Most chain prefixes the search extends. Past it the best chain is not
 /// known, and `chain` refuses rather than guess.
-const SEARCH_LIMIT: usize = 1 << 20;
+pub(crate) const SEARCH_LIMIT: usize = 1 << 20;
 
 struct Search<'a> {
     edges: &'a [Vec<Edge>],
@@ -456,9 +545,24 @@ pub(super) fn chain(
         .zip(bars)
         .map(|(s, &(header, footer))| s.body(header..s.height() - footer))
         .collect();
-    for a in 0..n {
-        for b in a + 1..n {
-            [edges[a][b], edges[b][a], ..] = pair(&bodies[a], &bodies[b])?;
+    let rows = (0..n - 1)
+        .into_par_iter()
+        .map(|a| {
+            (a + 1..n)
+                .map(|b| {
+                    if n == 2 {
+                        pair(&bodies[a], &bodies[b])
+                    } else {
+                        let shifts = scan_shifts(signatures[a], signatures[b])?;
+                        pair_at_shifts(&bodies[a], &bodies[b], shifts.as_deref())
+                    }
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (a, row) in rows.into_iter().enumerate() {
+        for (b, placements) in (a + 1..n).zip(row) {
+            [edges[a][b], edges[b][a], ..] = placements;
         }
     }
     let mut connected = vec![false; n];
@@ -609,6 +713,15 @@ mod tests {
             for b in &pairs {
                 let (full, fast) = both(&a, b)?;
                 assert_eq!(key(&full), key(&fast), "prefilter changed pair {round}");
+                let shifts = super::scan_shifts(&a, b)?;
+                let aa = a.body(1..a.height() - 2);
+                let bb = b.body(3..b.height() - 1);
+                let cropped = super::pair_at_shifts(&aa, &bb, shifts.as_deref())?;
+                assert_eq!(
+                    key(&pair_with(&aa, &bb, false)?),
+                    key(&cropped),
+                    "scan filter changed a cropped placement in pair {round}"
+                );
                 cases += 1;
                 accepted += usize::from(full.iter().any(|e| e.score > 0));
                 let shifts = prefilter::candidate_shifts(

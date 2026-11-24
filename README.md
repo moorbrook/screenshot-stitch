@@ -37,6 +37,14 @@ The output keeps the first input's colour profile (an sRGB chunk or an ICC profi
 
 `--timings` prints the time spent decoding, matching, composing and encoding.
 
+### Saving a broken scroll in parts
+
+```sh
+stitch --parts joined shot*.png
+```
+
+This writes each consistent run of two or more selected shots to `joined/part-001.png`, `joined/part-002.png`, and so on. It lists the inputs of each part, any conflicting placements, and every shot left outside the parts (including duplicates and contained shots). Part numbers follow image content. Existing files are kept. Each part passes the same planner as `stitch -o`.
+
 ### When stitch refuses
 
 If the shots do not form one continuous scroll, `stitch` writes nothing, exits with status 1 and names the pair it could not join:
@@ -78,8 +86,8 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Groups:** shots that join into one scroll, listed in scroll order with each join's offset and how many rows matched.
 - **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto a shot that matches all the others, chosen by content if several do. A chain of near duplicates in which no shot matches all the others (A is nearly B, B nearly C and C nearly D, and no other pair is near) is listed as ambiguous instead.
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
-- **Ambiguous shots:** a shot with two different continuations, a group in which two neighbouring shots disagree where they overlap, or a group whose shots could be laid out two ways by equally strong joins (text repeated exactly can do this). These are not joined.
-- **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
+- **Ambiguous shots:** a shot with two different continuations, a group in which two neighbouring shots disagree where they overlap, or a group whose shots could be laid out two ways by equally strong joins (text repeated exactly can do this). With `--stitch`, scan also looks for consistent parts within a rejected group and reports the original ambiguity.
+- **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. With `--stitch`, smaller runs can still pass these checks.
 - **Weak matches and possible containments:** too little evidence to act on, or a shot that matches inside another but extends past its sides. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
 - **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read, with the reason (including images over the size limit). The other shots are still grouped.
 
