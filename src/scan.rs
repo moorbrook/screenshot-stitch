@@ -370,48 +370,23 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut sets = Vec::new();
     for mut ids in sizes {
         let classes = identical_classes(shots, &mut ids);
-        let near_pair = |i: usize, j: usize| {
-            near_duplicate(
-                &shots[classes[i][0]].signature,
-                &shots[classes[j][0]].signature,
+        // One class needs no near-duplicate rows, but may hold copies.
+        let found = if classes.len() == 1 {
+            vec![(vec![0], Some(0))]
+        } else {
+            let rows: Vec<NearRows> = classes
+                .iter()
+                .map(|c| NearRows::new(&shots[c[0]].signature))
+                .collect();
+            let possible = |i: usize, j: usize| could_be_near(&rows[i], &rows[j]);
+            let near = |i: usize, j: usize| near_duplicate(&rows[i], &rows[j]);
+            near_clusters(
+                &(0..classes.len()).collect::<Vec<_>>(),
+                None,
+                &possible,
+                &near,
             )
         };
-        // Classes that could be near duplicates, by row hashes: every
-        // cluster lies inside one part, so each part is clustered alone and
-        // unrelated views never meet in the all-pairs fallback.
-        let n = classes.len();
-        let mut parent: Vec<usize> = (0..n).collect();
-        for i in 0..n {
-            for j in i + 1..n {
-                let (a, b) = (
-                    &shots[classes[i][0]].signature,
-                    &shots[classes[j][0]].signature,
-                );
-                if could_be_near(a, b) {
-                    let (ra, rb) = (root(&mut parent, i), root(&mut parent, j));
-                    parent[ra.max(rb)] = ra.min(rb);
-                }
-            }
-        }
-        let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for i in 0..n {
-            let r = root(&mut parent, i);
-            parts[r].push(i);
-        }
-        let found = parts
-            .into_iter()
-            .filter(|p| !p.is_empty())
-            .flat_map(|part| {
-                near_clusters(part.len(), |i, j| near_pair(part[i], part[j]))
-                    .into_iter()
-                    .map(|(cluster, center)| {
-                        (
-                            cluster.iter().map(|&i| part[i]).collect::<Vec<_>>(),
-                            center.map(|c| part[c]),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            });
         for (cluster, center) in found {
             let members: Vec<usize> = cluster
                 .iter()
@@ -489,23 +464,32 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Clusters of `n` classes in name order under the near-duplicate relation,
-/// each with its centre: the first class that matches every other member.
+/// Clusters of the classes `ids` (in name order) under the near-duplicate
+/// relation `near`, each with its centre: the first class that matches every
+/// other member. `possible` is a cheap relation that holds wherever `near`
+/// does. `known`, when given, is `near(ids[0], o)` for each later `o`.
 ///
 /// Near duplicates need not chain (A nearly B, B nearly C, A not nearly C),
 /// so a cluster without a centre is ambiguous. Classes are peeled off in
 /// name order: one matching none of the rest stands alone, and one matching
 /// all of them is the centre of the rest, so a bucket of copies or with
-/// unrelated shots costs one comparison per class. Only a mixed remainder
-/// compares every pair, with storage linear in the classes.
+/// unrelated shots costs one comparison per class. A mixed remainder is
+/// split into the components of `possible`, each clustered alone (the first
+/// class's part reusing its comparisons). A part that does not split tries
+/// the first class linked to the first as its centre, and only then compares
+/// every pair, with storage linear in the classes.
 fn near_clusters(
-    n: usize,
-    near: impl Fn(usize, usize) -> bool,
+    ids: &[usize],
+    mut known: Option<Vec<bool>>,
+    possible: &dyn Fn(usize, usize) -> bool,
+    near: &dyn Fn(usize, usize) -> bool,
 ) -> Vec<(Vec<usize>, Option<usize>)> {
     let mut out = Vec::new();
-    let mut rest: Vec<usize> = (0..n).collect();
+    let mut rest: Vec<usize> = ids.to_vec();
     while let Some((&first, others)) = rest.split_first() {
-        let matched: Vec<bool> = others.iter().map(|&o| near(first, o)).collect();
+        let matched: Vec<bool> = known
+            .take()
+            .unwrap_or_else(|| others.iter().map(|&o| near(first, o)).collect());
         if matched.iter().all(|&m| m) {
             out.push((rest.clone(), Some(first)));
             return out;
@@ -514,6 +498,18 @@ fn near_clusters(
             out.push((vec![first], Some(first)));
             rest.remove(0);
             continue;
+        }
+        let parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
+        if parts.len() > 1 {
+            for part in parts {
+                // Parts come in order of their first member, so only the
+                // first part holds `first`, at its head.
+                let row =
+                    (part[0] == 0).then(|| part[1..].iter().map(|&i| matched[i - 1]).collect());
+                let part: Vec<usize> = part.iter().map(|&i| rest[i]).collect();
+                out.extend(near_clusters(&part, row, possible, near));
+            }
+            return out;
         }
         // The first class linked to `first` is the only remaining candidate
         // named before every other: the classes between them fail to match
@@ -528,33 +524,23 @@ fn near_clusters(
                 return out;
             }
         }
-        // Components by union-find over positions in `rest`, and each
-        // class's number of matches: a class matches every other member of
-        // its component when that number is the component's size less one.
-        let m = rest.len();
-        let mut parent: Vec<usize> = (0..m).collect();
-        let mut count = vec![0usize; m];
-        for i in 0..m {
-            for j in i + 1..m {
-                let linked = if i == 0 {
-                    matched[j - 1]
-                } else {
-                    near(rest[i], rest[j])
-                };
-                if linked {
-                    count[i] += 1;
-                    count[j] += 1;
-                    let (a, b) = (root(&mut parent, i), root(&mut parent, j));
-                    parent[a.max(b)] = a.min(b);
-                }
+        // One part: components of `near` itself, and each class's number of
+        // matches. A class matches every other member of its component when
+        // that number is the component's size less one.
+        let mut count = vec![0usize; rest.len()];
+        let components = union_find(rest.len(), |i, j| {
+            let linked = if i == 0 {
+                matched[j - 1]
+            } else {
+                near(rest[i], rest[j])
+            };
+            if linked {
+                count[i] += 1;
+                count[j] += 1;
             }
-        }
-        let mut components: Vec<Vec<usize>> = vec![Vec::new(); m];
-        for i in 0..m {
-            let r = root(&mut parent, i);
-            components[r].push(i);
-        }
-        for cluster in components.into_iter().filter(|c| !c.is_empty()) {
+            linked
+        });
+        for cluster in components {
             let center = cluster
                 .iter()
                 .copied()
@@ -569,56 +555,93 @@ fn near_clusters(
     out
 }
 
-/// Whether two same-size signatures can be near duplicates, from row hashes
-/// alone. A row whose hash differs is unequal, so it is informative and not
-/// matched. With d such rows and P = [`NEAR_PERCENT`], a match needs
-/// 100 same >= P (same + d) with same <= height - d, so
-/// 100 d <= (100 - P) height.
-fn could_be_near(a: &Signature, b: &Signature) -> bool {
-    let (width, height) = (a.width(), a.height());
+/// Components of `0..n` under `linked`, which is asked once for each pair
+/// `i < j`; each component in order, the components by their first member.
+fn union_find(n: usize, mut linked: impl FnMut(usize, usize) -> bool) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        for j in i + 1..n {
+            if linked(i, j) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let r = root(&mut parent, i);
+        parts[r].push(i);
+    }
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
+/// A shot's rows as near-duplicate matching sees them: which rows are
+/// telling, that is neither equal to a neighbour, repeated more than 32
+/// times, nor one colour.
+struct NearRows<'a> {
+    sig: &'a Signature,
+    telling: Vec<bool>,
+}
+
+impl<'a> NearRows<'a> {
+    fn new(sig: &'a Signature) -> Self {
+        let (width, height) = (sig.width(), sig.height());
+        let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
+        for y in 0..height {
+            *counts.entry(sig.prefix(y, width)).or_insert(0) += 1;
+        }
+        let telling = (0..height)
+            .map(|y| {
+                let row = sig.prefix(y, width);
+                let stationary = (y > 0 && sig.prefix(y - 1, width) == row)
+                    || (y + 1 < height && sig.prefix(y + 1, width) == row);
+                !stationary && counts[&row] <= 32 && !sig.uniform_prefix(y, width)
+            })
+            .collect();
+        Self { sig, telling }
+    }
+}
+
+/// The near-duplicate rule for two same-size shots, given which rows are
+/// equal. A row that differs always counts against; an equal row counts for
+/// only if it is telling in either shot. With d unequal rows and
+/// P = [`NEAR_PERCENT`], a match needs 100 same >= P (same + d) with
+/// same <= height - d, so 100 d <= (100 - P) height: past that, no match.
+fn near_rule(a: &NearRows, b: &NearRows, equal: impl Fn(usize) -> bool) -> bool {
+    let height = a.telling.len();
     let limit = height * (100 - NEAR_PERCENT);
-    let mut differ = 0;
+    let (mut same, mut informative, mut differ) = (0, 0, 0);
     for y in 0..height {
-        if a.prefix(y, width) != b.prefix(y, width) {
+        let equal = equal(y);
+        if !equal {
             differ += 1;
             if differ * 100 > limit {
                 return false;
             }
         }
-    }
-    true
-}
-
-fn near_duplicate(a: &Signature, b: &Signature) -> bool {
-    let (width, height) = (a.width(), a.height());
-    if !could_be_near(a, b) {
-        return false;
-    }
-    let counts = |s: &Signature| {
-        let mut counts: FxHashMap<u64, usize> = FxHashMap::default();
-        for y in 0..height {
-            *counts.entry(s.prefix(y, width)).or_insert(0) += 1;
-        }
-        counts
-    };
-    let (ca, cb) = (counts(a), counts(b));
-    let telling = |s: &Signature, c: &FxHashMap<u64, usize>, y: usize| {
-        let row = s.prefix(y, width);
-        let stationary = (y > 0 && s.prefix(y - 1, width) == row)
-            || (y + 1 < height && s.prefix(y + 1, width) == row);
-        !stationary && c[&row] <= 32 && !s.uniform_prefix(y, width)
-    };
-    let (mut same, mut informative) = (0, 0);
-    for y in 0..height {
-        // A row that differs always counts against; an equal row counts
-        // for only if it is informative.
-        let equal = a.same_prefix(y, b, y, width);
-        if !equal || telling(a, &ca, y) || telling(b, &cb, y) {
+        if !equal || a.telling[y] || b.telling[y] {
             informative += 1;
             same += usize::from(equal);
         }
     }
     same >= 3 && same * 100 >= informative * NEAR_PERCENT
+}
+
+/// The rule with rows compared by hash. Equal pixels give equal hashes, so
+/// it finds at least as many equal rows as the pixels do, which can only
+/// add matched rows and remove informative ones: it holds wherever
+/// [`near_duplicate`] does.
+fn could_be_near(a: &NearRows, b: &NearRows) -> bool {
+    let width = a.sig.width();
+    near_rule(a, b, |y| a.sig.prefix(y, width) == b.sig.prefix(y, width))
+}
+
+/// The rule with rows compared pixel by pixel ([`Signature::same_prefix`]
+/// compares hashes first).
+fn near_duplicate(a: &NearRows, b: &NearRows) -> bool {
+    let width = a.sig.width();
+    near_rule(a, b, |y| a.sig.same_prefix(y, b.sig, y, width))
 }
 
 fn components(
