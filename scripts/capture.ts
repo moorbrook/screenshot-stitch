@@ -116,9 +116,13 @@ for (let guard = 0; guard < 200; guard++) {
     : forward(Math.floor(moving * 0.4), Math.floor(moving * 0.8));
   y = Math.max(0, Math.min(at + step, total - viewH));
 }
-// Truth: the page with its fixed elements hidden (layout unchanged).
+// Truth: the page with its fixed elements hidden (layout unchanged). A capture
+// beyond the viewport needs no scrollbar, so the page would lay out wider by
+// the scrollbar and move centred content; a stable gutter keeps the shots' width.
 await b.evaluate(`(() => { const s = document.createElement('style');
-  s.textContent = '[data-fixed]{visibility:hidden !important}'; document.head.append(s); })()`);
+  s.textContent = '[data-fixed]{visibility:hidden !important}' +
+    (${scrollbars} ? 'html{scrollbar-gutter:stable !important}' : '');
+  document.head.append(s); })()`);
 await b.evaluate("scrollTo({ top: 0, behavior: 'instant' })");
 await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
 await b.settle();
