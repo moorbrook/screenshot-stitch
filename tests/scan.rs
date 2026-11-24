@@ -610,6 +610,44 @@ fn a_same_size_possible_containment_does_not_depend_on_names() -> Result<()> {
     Ok(())
 }
 
+// Two shots of one size whose rows alternate two colours, the second in the
+// opposite phase: shifting either way by one column matches every row, a
+// tie. The offset reported for the pair must not follow the names.
+#[test]
+fn a_tied_same_size_containment_does_not_depend_on_names() -> Result<()> {
+    let rows = |phase: usize| -> Vec<Vec<Pixel>> {
+        (0..12u8)
+            .map(|r| {
+                (0..40)
+                    .map(|x| {
+                        if (x + phase).is_multiple_of(2) {
+                            [r * 20, 10, 200, 255]
+                        } else {
+                            [10, r * 20, 90, 255]
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let crops = [rows(0), rows(1)];
+    let mut outcomes = Vec::new();
+    for (order, report) in under_every_naming(&crops, &["a.png", "b.png"])? {
+        let crop = |name: &str| order.iter().position(|n| n == name);
+        let mut placed: Vec<_> = report
+            .possibly_contained
+            .iter()
+            .chain(&report.contained)
+            .map(|c| (crop(&c.inner), crop(&c.outer), c.dy, c.dx))
+            .collect();
+        placed.sort();
+        outcomes.push(placed);
+    }
+    assert_eq!(outcomes[0].len(), 1, "{outcomes:?}");
+    assert!(outcomes.iter().all(|o| *o == outcomes[0]), "{outcomes:?}");
+    Ok(())
+}
+
 // Shots at page rows 0, 50 and 110 of a page whose rows 0-119 repeat every
 // 50 rows: the first two share a 70-row apparent header, taller than their
 // 50-row step. Every shot is still reported, the same under every naming.
