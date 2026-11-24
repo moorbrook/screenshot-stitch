@@ -78,7 +78,7 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Groups:** shots that join into one scroll, listed in scroll order with each join's offset and how many rows matched.
 - **Duplicates:** shots that are identical or nearly so (a moved cursor, a changed clock). Each set collapses onto the first name.
 - **Contained shots:** shots that lie wholly inside another, such as a crop, or the inputs next to a stitched result.
-- **Ambiguous shots:** a shot with two different continuations, or a group in which two neighbouring shots disagree where they overlap. These are not joined.
+- **Ambiguous shots:** a shot with two different continuations, a group in which two neighbouring shots disagree where they overlap, or a group whose shots could be laid out two ways by equally strong joins (text repeated exactly can do this). These are not joined.
 - **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
 - **Weak matches and possible containments:** too little evidence to act on, or a shot that matches inside another but extends past its sides. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
 - **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read, with the reason (including images over the size limit). The other shots are still grouped.
@@ -95,7 +95,7 @@ group 1: 2 shots
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
 
-Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There are two known exceptions. When near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names. When two joins score exactly the same, the names break the tie. Either can change which groups are accepted.
+Group membership comes only from image content. File names decide the order of the output and which copy of a duplicate is kept. There is one known exception: when near duplicates form a chain (A is nearly B and B is nearly C, but A is not nearly C), which copies survive depends on the names, and that can change which groups are accepted.
 
 `scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
 

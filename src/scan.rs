@@ -107,6 +107,29 @@ fn joins(e: &Edge) -> bool {
     e.score >= JOIN_FLOOR
 }
 
+/// The join of `top` to `below` it, in frame rows, keeping one shot's bar.
+///
+/// A passage repeated at the same screen rows of two shots looks like a
+/// fixed bar and can be the pair's whole overlap (kata 74p2). Keeping the
+/// footer of `top` while cutting both bars of `below`, or the header of
+/// `below` while cutting both of `top`, lets that overlap match, while rows
+/// that are bars in both shots stay cut, so shared chrome alone joins
+/// nothing and the usual thresholds apply to the rows that remain.
+fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) -> Result<Edge> {
+    let (ht, hb) = (top.height(), below.height());
+    // Both bodies start at `header`, so body and frame rows agree.
+    let keep_footer = matcher::pair(&top.body(header..ht), &below.body(header..hb - footer))?[0];
+    // `below`'s body starts `header` rows earlier than `top`'s.
+    let mut keep_header =
+        matcher::pair(&top.body(header..ht - footer), &below.body(0..hb - footer))?[0];
+    keep_header.dy += header;
+    Ok(if keep_header.score > keep_footer.score {
+        keep_header
+    } else {
+        keep_footer
+    })
+}
+
 /// Groups `shots`, which must be sorted by name.
 /// # Errors
 /// Only on arithmetic overflow in a placement.
@@ -136,6 +159,19 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
             } else {
                 [Edge::default(); 4]
             };
+            let mut found = found;
+            // Only where the whole frames join and the cut bodies do not.
+            if (header, footer) != (0, 0) {
+                for (i, (top, bottom)) in [(sa, sb), (sb, sa)].into_iter().enumerate() {
+                    if !joins(&found[i]) && joins(&whole[i]) {
+                        // A retry that does not join keeps the weak match.
+                        let retry = uncut_join(top, bottom, header, footer)?;
+                        if joins(&retry) {
+                            found[i] = retry;
+                        }
+                    }
+                }
+            }
             Ok(Pair { a, b, found, whole })
         })
         .collect::<Result<_>>()?;
@@ -409,26 +445,26 @@ fn components(
     out
 }
 
-/// Places a component by a spanning tree of its joins, then checks each shot
-/// against the one before it in scroll order at the placed offset: the join
-/// that stitching uses, since the later shot wins over the earlier. (Checking
-/// shots further apart would fail on a badge at the bottom of the first that
-/// the middle shot covers.) Returns the shots in scroll order, or why they
-/// cannot be one scroll.
 /// Shots in scroll order, and each shot's (row, column) in the layout.
 type Layout = (Vec<usize>, FxHashMap<usize, (i64, i64)>);
 
-fn layout(
-    shots: &[Shot],
-    component: &[usize],
-    edges: &FxHashMap<(usize, usize), Edge>,
-) -> Result<std::result::Result<Layout, Ambiguous>> {
-    // Grow a maximum spanning tree of the joins (Prim): each step places the
+/// Each shot's position, tree parent, and the score of the join that placed
+/// it (none for the root).
+type Tree = (
+    FxHashMap<usize, (i64, i64, Option<usize>)>,
+    FxHashMap<usize, usize>,
+);
+
+fn spanning_tree(component: &[usize], edges: &FxHashMap<(usize, usize), Edge>) -> Result<Tree> {
+    // A maximum spanning tree of the joins (Prim): each step places the
     // shot with the strongest join to a placed one. Unlike a walk from the
     // first name, the tree does not depend on which shot it starts from when
     // scores differ, so a weaker repeat cannot outrank a real join.
     let mut at: FxHashMap<usize, (i64, i64, Option<usize>)> = FxHashMap::default();
+    // The score of the join that placed each shot; the root has none.
+    let mut placed_by: FxHashMap<usize, usize> = FxHashMap::default();
     at.insert(component[0], (0, 0, None));
+    placed_by.insert(component[0], usize::MAX);
     while at.len() < component.len() {
         let mut best: Option<(usize, usize, usize, i64, i64)> = None;
         for (&u, &(uy, ux, _)) in &at {
@@ -458,8 +494,48 @@ fn layout(
                 }
             }
         }
-        let Some((_, u, v, y, x)) = best else { break };
+        let Some((score, u, v, y, x)) = best else {
+            break;
+        };
         at.insert(v, (y, x, Some(u)));
+        placed_by.insert(v, score);
+    }
+    Ok((at, placed_by))
+}
+
+/// Places a component by a spanning tree of its joins, then checks each shot
+/// against the one before it in scroll order at the placed offset: the join
+/// that stitching uses, since the later shot wins over the earlier. (Checking
+/// shots further apart would fail on a badge at the bottom of the first that
+/// the middle shot covers.) Returns the shots in scroll order, or why they
+/// cannot be one scroll.
+fn layout(
+    shots: &[Shot],
+    component: &[usize],
+    edges: &FxHashMap<(usize, usize), Edge>,
+) -> Result<std::result::Result<Layout, Ambiguous>> {
+    let (at, placed_by) = spanning_tree(component, edges)?;
+    // Every shot of a group that is not joined is named, so none drops out
+    // of the report: the shots in conflict first, then the rest by name.
+    let involving = |first: &[usize]| {
+        let mut rest: Vec<usize> = component
+            .iter()
+            .copied()
+            .filter(|i| !first.contains(i))
+            .collect();
+        rest.sort_unstable_by(|&i, &j| shots[i].name.cmp(&shots[j].name));
+        names(shots, &[first, &rest[..]].concat())
+    };
+    if let Some((u, v, e)) = tie(edges, &at, &placed_by)? {
+        let mut pair = [u, v];
+        pair.sort_unstable_by(|&i, &j| shots[i].name.cmp(&shots[j].name));
+        return Ok(Err(Ambiguous {
+            shots: involving(&pair),
+            reason: format!(
+                "{} joins {} at dy={} dx={} with {} matching rows, as strongly as the joins that place them otherwise",
+                shots[v].name, shots[u].name, e.dy, e.dx, e.score
+            ),
+        }));
     }
     let mut order = component.to_vec();
     order.sort_by_key(|i| (at[i].0, *i));
@@ -492,7 +568,7 @@ fn layout(
             let mut ids = vec![p, q];
             ids.extend(common);
             return Ok(Err(Ambiguous {
-                shots: names(shots, &ids),
+                shots: involving(&ids),
                 reason: match common {
                     Some(c) => format!(
                         "{} and {} both continue from {} but disagree where they overlap",
@@ -508,6 +584,53 @@ fn layout(
     }
     let positions = at.into_iter().map(|(i, (y, x, _))| (i, (y, x))).collect();
     Ok(Ok((order, positions)))
+}
+
+// A join outside the tree that disagrees with the layout and scores at least
+// as much as the weakest tree join on the path between its shots makes a
+// different tree just as strong; the tree chose between them by index, so
+// by name. Returns the two shots and the join.
+fn tie(
+    edges: &FxHashMap<(usize, usize), Edge>,
+    at: &FxHashMap<usize, (i64, i64, Option<usize>)>,
+    placed_by: &FxHashMap<usize, usize>,
+) -> Result<Option<(usize, usize, Edge)>> {
+    // The shots from x up to the root, and the score of each tree join.
+    let up = |mut x: usize| {
+        let (mut nodes, mut scores) = (vec![x], vec![]);
+        while let Some(parent) = at[&x].2 {
+            scores.push(placed_by[&x]);
+            nodes.push(parent);
+            x = parent;
+        }
+        (nodes, scores)
+    };
+    // The weakest tree join between u and v, which meet at the first shot
+    // on v's way up that is also on u's.
+    let weakest = |u: usize, v: usize| {
+        let ((nu, su), (nv, sv)) = (up(u), up(v));
+        let iv = nv.iter().position(|x| nu.contains(x)).unwrap_or(0);
+        let iu = nu.iter().position(|&x| x == nv[iv]).unwrap_or(0);
+        su[..iu]
+            .iter()
+            .chain(&sv[..iv])
+            .copied()
+            .min()
+            .unwrap_or(usize::MAX)
+    };
+    let mut disagreeing: Vec<(usize, usize, Edge)> = edges
+        .iter()
+        .filter(|((u, v), _)| at.contains_key(u) && at.contains_key(v))
+        .map(|(&(u, v), &e)| (u, v, e))
+        .collect();
+    disagreeing.sort_unstable_by_key(|&(u, v, _)| (u, v));
+    for (u, v, e) in disagreeing {
+        let ((uy, ux, _), (vy, vx, _)) = (at[&u], at[&v]);
+        if (vy - uy, vx - ux) != (i64::try_from(e.dy)?, e.dx) && e.score >= weakest(u, v) {
+            return Ok(Some((u, v, e)));
+        }
+    }
+    Ok(None)
 }
 
 /// The nearest shot on both tree paths to the root.
