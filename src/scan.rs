@@ -407,9 +407,10 @@ fn join(shots: &[Shot], from: usize, to: usize, e: &Edge) -> Join {
     }
 }
 
-/// Collapses each cluster of exact and near duplicates onto its first-named
-/// member that matches every other member, reports a cluster without one as
-/// ambiguous, and returns the shots left for joining.
+/// Collapses each cluster of exact and near duplicates onto its first member
+/// in content order that matches every other member, reports a cluster
+/// without one as ambiguous, and returns the shots left for joining. Names
+/// choose only among identical copies (kata zeye).
 fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut by_size: FxHashMap<(usize, usize), Vec<usize>> = FxHashMap::default();
     for (i, s) in shots.iter().enumerate() {
@@ -423,7 +424,14 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut dropped = vec![false; shots.len()];
     let mut sets = Vec::new();
     for mut ids in sizes {
-        let classes = identical_classes(shots, &mut ids);
+        let mut classes = identical_classes(shots, &mut ids);
+        // Content order, so the centre kept does not follow the names.
+        classes.sort_unstable_by(|x, y| {
+            shots[x[0]]
+                .signature
+                .content()
+                .cmp(shots[y[0]].signature.content())
+        });
         // One class needs no near-duplicate rows, but may hold copies.
         let found = if classes.len() == 1 {
             vec![(vec![0], Some(0))]
@@ -483,8 +491,8 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     (0..shots.len()).filter(|&i| !dropped[i]).collect()
 }
 
-/// Identical shots of `ids` as classes in name order, each class in name
-/// order, so its first shot names it. Keyed by a hash of each shot's
+/// Identical shots of `ids` as classes, each class in name order, so its
+/// first shot names it. Keyed by a hash of each shot's
 /// full-width row hashes and confirmed by one full comparison per member.
 fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
     let content = |i: usize| shots[i].signature.content();
@@ -520,14 +528,14 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-/// Clusters of the classes `ids` (in name order) under the near-duplicate
+/// Clusters of the classes `ids` (in content order) under the near-duplicate
 /// relation `near`, each with its centre: the first class that matches every
 /// other member. `known`, when given, is `near(ids[0], o)` for each later
 /// `o`.
 ///
 /// Near duplicates need not chain (A nearly B, B nearly C, A not nearly C),
 /// so a cluster without a centre is ambiguous. Classes are peeled off in
-/// name order: one matching none of the rest stands alone, and one matching
+/// order: one matching none of the rest stands alone, and one matching
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. A mixed remainder is
 /// first tried with the first class linked to the first as its centre, then
@@ -561,7 +569,7 @@ fn near_clusters(
             continue;
         }
         // The first class linked to `first` is the only remaining candidate
-        // named before every other: the classes between them fail to match
+        // ordered before every other: the classes between them fail to match
         // `first`. If it matches all the rest, the bucket is its cluster.
         // Row hashes rule it out first, before any pixel comparison.
         if let Some(k) = matched.iter().position(|&m| m) {

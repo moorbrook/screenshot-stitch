@@ -306,8 +306,9 @@ fn two_views_with_near_copies_are_two_duplicates() -> Result<()> {
     assert_eq!(
         dupes,
         [
-            ("a0.png", vec!["a1.png".to_string()]),
-            ("b0.png", vec!["b1.png".to_string()]),
+            // Kept by content, not name (kata zeye).
+            ("a1.png", vec!["a0.png".to_string()]),
+            ("b1.png", vec!["b0.png".to_string()]),
         ]
     );
     assert!(report.ambiguous.is_empty());
@@ -340,12 +341,37 @@ fn duplicates_are_reported_not_joined() -> Result<()> {
         dupes,
         [
             ("a.png", vec!["b.png".to_string()], true),
-            ("n.png", vec!["o.png".to_string()], false),
+            // Kept by content, not name (kata zeye): o.png sorts first.
+            ("o.png", vec!["n.png".to_string()], false),
         ],
         "duplicate sets"
     );
     let groups: Vec<_> = report.groups.iter().map(|g| g.shots.clone()).collect();
     assert_eq!(groups, [["a.png", "d.png"]], "one copy joins");
+    Ok(())
+}
+
+// Two near duplicates each match the other, so either could be kept: the
+// choice follows content, and swapping their names keeps the same image
+// (kata zeye).
+#[test]
+fn the_kept_near_duplicate_does_not_depend_on_names() -> Result<()> {
+    let mut rng = Rng(5);
+    let near = crop(&page(&mut rng, W, 300, 14), 0, W, 0, H);
+    let mut cursor = near.clone();
+    cursor[70][200..206].fill([0, 0, 0, 255]);
+    let kept = |plain: &str, marked: &str| -> Result<String> {
+        let report = scan(&sorted(vec![shot(plain, &near)?, shot(marked, &cursor)?]))?;
+        let [d] = report.duplicates.as_slice() else {
+            panic!("one duplicate set: {:?}", report.duplicates);
+        };
+        Ok(if d.kept == plain { "plain" } else { "marked" }.to_string())
+    };
+    assert_eq!(
+        kept("n.png", "o.png")?,
+        kept("o.png", "n.png")?,
+        "same image kept"
+    );
     Ok(())
 }
 
