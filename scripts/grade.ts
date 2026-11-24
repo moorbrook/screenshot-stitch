@@ -4,7 +4,7 @@
 // A folder holding two pages' captures (two *manifest.json) is a must-refuse
 // case: its shots are mixed. Prints grade.py's JSON line. With KEEP=<file>,
 // the stitched image is copied there (never over an existing file).
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -36,7 +36,14 @@ const stitch = bin ?? join(import.meta.dir, "..", "target/release/stitch");
 const scratch = mkdtempSync(join(tmpdir(), "stitch-grade-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 const out = join(scratch, "stitched.png");
-const run = Bun.spawnSync([stitch, "-o", out, ...keyed.map((x) => join(dir, x.f))], { stderr: "pipe" });
+// Inputs go through links with fixed names, so stitch's messages name no
+// path the case folder chose.
+const inputs = keyed.map((x, i) => {
+  const link = join(scratch, `in-${String(i).padStart(3, "0")}.png`);
+  symlinkSync(join(dir, x.f), link);
+  return link;
+});
+const run = Bun.spawnSync([stitch, "-o", out, ...inputs], { stderr: "pipe" });
 const stderr = run.stderr.toString().trim();
 // Only stitch's refusal to join is a decision; anything else is a failure.
 const outcome = run.exitCode === 0 ? "stitched" : /cannot join/.test(stderr) ? "refused" : "error";
@@ -48,7 +55,5 @@ const parsed: unknown = JSON.parse(g.stdout.toString());
 const line = typeof parsed === "object" && parsed !== null ? parsed : {};
 console.log(JSON.stringify(outcome === "stitched" ? line : { ...line, stderr: stderr.split("\n").at(-1)?.trim() }));
 const keep = process.env.KEEP;
-if (keep !== undefined && outcome === "stitched") {
-  if (existsSync(keep)) throw new Error(`KEEP=${keep} exists; not replacing it`);
-  copyFileSync(out, keep);
-}
+// Created exclusively: an existing file, even one written meanwhile, stays.
+if (keep !== undefined && outcome === "stitched") copyFileSync(out, keep, constants.COPYFILE_EXCL);

@@ -169,7 +169,9 @@ result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
 if out.shape[:2] != (H, W):
     verdict("WRONG", why="size")
 bad = (np.abs(out - expected).max(axis=2) > 8) & mask
-bad_row = bad.mean(axis=1) > 0.005
+# Each row's share of its judged pixels; rows with none are not judged.
+judged = mask.sum(axis=1)
+bad_row = (judged > 0) & (bad.sum(axis=1) > 0.005 * np.maximum(judged, 1))
 bad_rows = np.flatnonzero(bad_row)
 # Hover marks are short runs of rows; a misplaced shot, a repeated bar or a
 # leftover banner is a long one.
