@@ -15,7 +15,8 @@ pre { background: #272822; color: #f8f8f2; padding: 12px; font: 13px Menlo, mono
 <main><nav id="nav"></nav><article id="a"></article></main>
 <footer data-fixed="footer">Page footer · always visible</footer>
 <script>
-let seed = Number(new URLSearchParams(location.search).get("seed") ?? 7) || 7;
+// A seed in 1..2^31-2, so the generator below never goes negative.
+let seed = (Math.abs(Math.trunc(Number(new URLSearchParams(location.search).get("seed") ?? 7))) % 2147483646) || 7;
 const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 const words = "the scroll view shows rows of text badges cursors and figures that move up as the page scrolls while the header stays put overlap join frame matcher signature pixel column offset evidence".split(" ");
 const sentence = () => { const n = 6 + Math.floor(rand() * 14); let s = []; for (let i = 0; i < n; i++) s.push(words[Math.floor(rand() * words.length)]); s[0] = s[0][0].toUpperCase() + s[0].slice(1); return s.join(" ") + "."; };

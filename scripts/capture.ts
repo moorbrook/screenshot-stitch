@@ -11,13 +11,14 @@
 // position, crop and the window rectangles of its fixed elements.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { launch } from "./cdp.ts";
 
 const [target, seedArg, outArg, prefix = ""] = process.argv.slice(2);
 if (target === undefined || seedArg === undefined || outArg === undefined)
   throw new Error("usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix]");
 const seed = Number(seedArg);
-if (!Number.isSafeInteger(seed)) throw new Error(`bad seed ${seedArg}`);
+if (!Number.isSafeInteger(seed) || seed < 1) throw new Error(`seed must be a positive integer, got ${seedArg}`);
 const out = resolve(outArg);
 mkdirSync(out, { recursive: true });
 
@@ -36,8 +37,9 @@ const width = between(1000, 1600);
 const height = between(600, 1000);
 const scale = rand() < 0.5 ? 1 : 2;
 const scrollbars = rand() < 0.5;
-const base = /^https?:/.test(target) ? target : `file://${resolve(target)}`;
-const url = `${base}${base.includes("?") ? "&" : "?"}seed=${seed}`;
+const parsedUrl = /^https?:/.test(target) ? new URL(target) : pathToFileURL(resolve(target));
+parsedUrl.searchParams.set("seed", String(seed));
+const url = parsedUrl.href;
 
 type Rect = { kind: string; x: number; y: number; w: number; h: number };
 type Shot = { file: string; y: number; top: number; bottom: number; left: number; right: number; fixed: Rect[] };

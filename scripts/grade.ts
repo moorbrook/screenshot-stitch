@@ -1,37 +1,54 @@
 // Grades one case folder from capture.ts without a browser: stitches the
-// shuffled shots and judges the result with grade.py.
+// shuffled shots its manifests list and judges the result with grade.py.
 // Usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary]
 // A folder holding two pages' captures (two *manifest.json) is a must-refuse
-// case: its shots are mixed. Prints grade.py's JSON line; KEEP=1 leaves
-// stitched.png in the folder.
-import { readdirSync, rmSync } from "node:fs";
+// case: its shots are mixed. Prints grade.py's JSON line. With KEEP=<file>,
+// the stitched image is copied there (never over an existing file).
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const [dirArg, expectArg, bin] = process.argv.slice(2);
 if (dirArg === undefined) throw new Error("usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary]");
 const dir = resolve(dirArg);
-const files = readdirSync(dir);
-const manifests = files.filter((f) => f.endsWith("manifest.json"));
+const manifests = readdirSync(dir).filter((f) => f.endsWith("manifest.json")).sort();
+if (manifests.length === 0) throw new Error(`${dir} has no manifest`);
 const expect = expectArg ?? (manifests.length > 1 ? "refuse" : "stitch");
 if (expect !== "stitch" && expect !== "refuse") throw new Error(`expect must be stitch or refuse, got ${expect}`);
-const shots = files.filter((f) => /shot-\d+\.png$/.test(f)).sort();
+// The shots the manifests list, so stale files from another capture are ignored.
+const shots: string[] = [];
+for (const m of manifests) {
+  const parsed: unknown = JSON.parse(readFileSync(join(dir, m), "utf8"));
+  if (typeof parsed !== "object" || parsed === null || !("shots" in parsed) || !Array.isArray(parsed.shots))
+    throw new Error(`${m} lists no shots`);
+  for (const s of parsed.shots) {
+    if (typeof s !== "object" || s === null || !("file" in s) || typeof s.file !== "string") throw new Error(`${m}: bad shot`);
+    if (!existsSync(join(dir, s.file))) throw new Error(`${m}: ${s.file} is missing`);
+    shots.push(s.file);
+  }
+}
 // A fixed shuffle per folder: order must come from the pixels.
 let h = 2166136261;
 for (const c of dir) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
 const keyed = shots.map((f, i) => ({ f, k: Math.imul(h ^ (i * 2654435761), 2246822519) >>> 0 }));
 keyed.sort((a, b) => a.k - b.k);
 const stitch = bin ?? join(import.meta.dir, "..", "target/release/stitch");
-const out = join(dir, "stitched.png");
-rmSync(out, { force: true });
+const scratch = mkdtempSync(join(tmpdir(), "stitch-grade-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+const out = join(scratch, "stitched.png");
 const run = Bun.spawnSync([stitch, "-o", out, ...keyed.map((x) => join(dir, x.f))], { stderr: "pipe" });
-const args = [join(import.meta.dir, "grade.py"), dir, expect, String(run.exitCode)];
-if (run.exitCode === 0) args.push(out);
+const stderr = run.stderr.toString().trim();
+// Only stitch's refusal to join is a decision; anything else is a failure.
+const outcome = run.exitCode === 0 ? "stitched" : /cannot join/.test(stderr) ? "refused" : "error";
+const args = [join(import.meta.dir, "grade.py"), dir, expect, outcome];
+if (outcome === "stitched") args.push(out);
 const g = Bun.spawnSync(["uv", "run", "--quiet", ...args], { stderr: "pipe" });
 if (g.exitCode !== 0) throw new Error(g.stderr.toString());
-const line = g.stdout.toString().trim();
-if (run.exitCode !== 0) {
-  const parsed: unknown = JSON.parse(line);
-  const why = run.stderr.toString().trim().split("\n").at(-1);
-  console.log(JSON.stringify(typeof parsed === "object" && parsed !== null ? { ...parsed, stderr: why } : parsed));
-} else console.log(line);
-if (process.env.KEEP === undefined) rmSync(out, { force: true });
+const parsed: unknown = JSON.parse(g.stdout.toString());
+const line = typeof parsed === "object" && parsed !== null ? parsed : {};
+console.log(JSON.stringify(outcome === "stitched" ? line : { ...line, stderr: stderr.split("\n").at(-1)?.trim() }));
+const keep = process.env.KEEP;
+if (keep !== undefined && outcome === "stitched") {
+  if (existsSync(keep)) throw new Error(`KEEP=${keep} exists; not replacing it`);
+  copyFileSync(out, keep);
+}
