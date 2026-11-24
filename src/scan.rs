@@ -117,18 +117,21 @@ fn joins(e: &Edge) -> bool {
 /// nothing and the usual thresholds apply to the rows that remain.
 fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) -> Result<Edge> {
     let (ht, hb) = (top.height(), below.height());
-    // Each comparison, and what to add to its offset for frame rows. A cropped placement can look like containment ([2]) while
-    // the frames extend each other, so both slots are judged in frame rows.
-    let tries = [
-        (
+    // Each comparison, and what to add to its offset for frame rows. Only a
+    // bar that was cut can be kept, so a pair with one bar retries once.
+    let mut tries = Vec::new();
+    if footer > 0 {
+        tries.push((
             matcher::pair(&top.body(header..ht), &below.body(header..hb - footer))?,
             0,
-        ),
-        (
+        ));
+    }
+    if header > 0 {
+        tries.push((
             matcher::pair(&top.body(header..ht - footer), &below.body(0..hb - footer))?,
             header,
-        ),
-    ];
+        ));
+    }
     let mut best = Edge::default();
     for (placements, shift) in tries {
         // [0] and [2] place `below` in `top`; [1] and [3] place `top` in
