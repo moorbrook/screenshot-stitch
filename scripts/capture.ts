@@ -118,10 +118,11 @@ for (let guard = 0; guard < 200; guard++) {
 }
 // Truth: the page with its fixed elements hidden (layout unchanged). A capture
 // beyond the viewport needs no scrollbar, so the page would lay out wider by
-// the scrollbar and move centred content; a stable gutter keeps the shots' width.
+// the scrollbar and move centred content; where the shots show one, a stable
+// gutter keeps their width.
 await b.evaluate(`(() => { const s = document.createElement('style');
   s.textContent = '[data-fixed]{visibility:hidden !important}' +
-    (${scrollbars} ? 'html{scrollbar-gutter:stable !important}' : '');
+    (${winW > viewW} ? 'html{scrollbar-gutter:stable !important}' : '');
   document.head.append(s); })()`);
 await b.evaluate("scrollTo({ top: 0, behavior: 'instant' })");
 await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
