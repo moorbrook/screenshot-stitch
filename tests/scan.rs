@@ -266,6 +266,55 @@ fn unrelated_shots_sharing_fixed_bars_form_no_group() -> Result<()> {
 }
 
 #[test]
+fn identical_copies_alone_are_duplicates() -> Result<()> {
+    let mut rng = Rng(5);
+    let first = crop(&page(&mut rng, W, 300, 13), 0, W, 0, H);
+    let report = scan(&sorted(vec![
+        shot("a.png", &first)?,
+        shot("b.png", &first)?,
+    ]))?;
+    let dupes: Vec<_> = report
+        .duplicates
+        .iter()
+        .map(|d| (d.kept.as_str(), d.copies.clone(), d.exact))
+        .collect();
+    assert_eq!(dupes, [("a.png", vec!["b.png".to_string()], true)]);
+    Ok(())
+}
+
+#[test]
+fn two_views_with_near_copies_are_two_duplicates() -> Result<()> {
+    let mut rng = Rng(5);
+    let view = |rng: &mut Rng, seed| crop(&page(rng, W, 300, seed), 0, W, 0, H);
+    let (a, b) = (view(&mut rng, 13), view(&mut rng, 14));
+    let moved = |frame: &Vec<Vec<[u8; 4]>>| {
+        let mut f = frame.clone();
+        f[70][200..206].fill([0, 0, 0, 255]);
+        f
+    };
+    let report = scan(&sorted(vec![
+        shot("a0.png", &a)?,
+        shot("a1.png", &moved(&a))?,
+        shot("b0.png", &b)?,
+        shot("b1.png", &moved(&b))?,
+    ]))?;
+    let dupes: Vec<_> = report
+        .duplicates
+        .iter()
+        .map(|d| (d.kept.as_str(), d.copies.clone()))
+        .collect();
+    assert_eq!(
+        dupes,
+        [
+            ("a0.png", vec!["a1.png".to_string()]),
+            ("b0.png", vec!["b1.png".to_string()]),
+        ]
+    );
+    assert!(report.ambiguous.is_empty());
+    Ok(())
+}
+
+#[test]
 fn duplicates_are_reported_not_joined() -> Result<()> {
     let mut rng = Rng(5);
     let content = page(&mut rng, W, 300, 13);
