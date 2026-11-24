@@ -285,7 +285,7 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
 
     for component in components(shots.len(), &kept, &removed, &edges) {
         if component.len() >= 2 {
-            group(shots, &component, &edges, &mut report)?;
+            group(shots, &rank, &component, &edges, &mut report)?;
         }
     }
     Ok(report)
@@ -294,11 +294,12 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
 /// Lays out one component and, if it is one scroll, plans it as a group.
 fn group(
     shots: &[Shot],
+    rank: &[usize],
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
     report: &mut Report,
 ) -> Result<()> {
-    let order = match layout(shots, component, edges)? {
+    let order = match layout(shots, rank, component, edges)? {
         Err(ambiguous) => {
             report.ambiguous.push(ambiguous);
             return Ok(());
@@ -918,6 +919,7 @@ fn spanning_tree(component: &[usize], edges: &FxHashMap<(usize, usize), Edge>) -
 /// cannot be one scroll.
 fn layout(
     shots: &[Shot],
+    rank: &[usize],
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
 ) -> Result<std::result::Result<Layout, Ambiguous>> {
@@ -945,7 +947,9 @@ fn layout(
         }));
     }
     let mut order = component.to_vec();
-    order.sort_by_key(|i| (at[i].0, *i));
+    // Shots that start at one height are taken in content order, so the
+    // neighbours compared below do not follow the names.
+    order.sort_by_key(|&i| (at[&i].0, rank[i]));
     for pair in order.windows(2) {
         let (p, q) = (pair[0], pair[1]);
         let ((py, px, _), (qy, qx, _)) = (at[&p], at[&q]);
@@ -972,6 +976,13 @@ fn layout(
         };
         if !agrees {
             let common = shared_ancestor(&at, p, q);
+            // Named in name order, like the pair of a tie: shots at one
+            // height reach here in content order.
+            let [p, q] = if shots[q].name < shots[p].name {
+                [q, p]
+            } else {
+                [p, q]
+            };
             let mut ids = vec![p, q];
             ids.extend(common);
             return Ok(Err(Ambiguous {
