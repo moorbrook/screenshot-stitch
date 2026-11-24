@@ -130,8 +130,33 @@ fn uniform(r: &[Pixel]) -> bool {
 }
 
 /// Why plan may refuse this case, if it may: a consecutive pair whose
-/// overlap or shared columns fall below the documented minimum.
+/// overlap or shared columns fall below the documented minimum, or a true
+/// canvas over the documented limits.
 pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
+    shortfall(c, page, 3)
+}
+
+/// Why scan may leave a shot out of every report list, if it may: a
+/// consecutive pair short of scan's join floor, as for [`may_refuse`].
+pub fn scan_may_omit(c: &Case, page: &Rows) -> Option<String> {
+    shortfall(c, page, screenshot_stitch::scan::JOIN_FLOOR)
+}
+
+/// The size of the true canvas: the union box of the cuts, with the header
+/// and footer once.
+pub fn canvas(c: &Case) -> (usize, usize) {
+    let left = c.cuts.iter().map(|k| k.x).min().unwrap_or(0);
+    let right = c.cuts.iter().map(|k| k.x + k.w).max().unwrap_or(0);
+    let (first, last) = (&c.cuts[0], &c.cuts[c.cuts.len() - 1]);
+    (right - left, c.header + last.y + last.h - first.y + c.footer)
+}
+
+fn shortfall(c: &Case, page: &Rows, floor: usize) -> Option<String> {
+    let (width, height) = canvas(c);
+    let placed: usize = c.cuts.iter().map(|k| k.w * (c.header + k.h + c.footer)).sum();
+    if width * height > screenshot_stitch::png_io::MAX_PIXELS || width * height > 4 * placed {
+        return Some(format!("canvas {width}x{height} for {placed} placed pixels"));
+    }
     for (i, p) in c.cuts.windows(2).enumerate() {
         let (a, b) = (&p[0], &p[1]);
         let lo = a.x.max(b.x);
@@ -152,7 +177,7 @@ pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
         let in_a = rows.clone().filter(|&r| inf(a, r)).count();
         let in_b = rows.clone().filter(|&r| inf(b, r)).count();
         let matched = rows.filter(|&r| inf(a, r) && inf(b, r)).count();
-        if matched < 3 || matched * 5 < in_a.max(in_b) * 4 {
+        if matched < floor || matched * 5 < in_a.max(in_b) * 4 {
             return Some(format!("pair {i}: {matched} matched of {in_a}/{in_b} informative"));
         }
     }
@@ -164,8 +189,7 @@ pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
 /// the first shot's edge background elsewhere.
 pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
     let left = c.cuts.iter().map(|k| k.x).min().unwrap_or(0);
-    let right = c.cuts.iter().map(|k| k.x + k.w).max().unwrap_or(0);
-    let width = right - left;
+    let (width, _) = canvas(c);
     let first = &c.cuts[0];
     let last = &c.cuts[c.cuts.len() - 1];
     // Commonest left/right edge colour of the first shot's body rows.
@@ -207,4 +231,25 @@ pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
         out.push(put(&bar(202, i, last.w), last.x));
     }
     (width, out)
+}
+
+/// In one case of two, copies a run of rows so that two consecutive shots
+/// show the same passage at the same screen rows, which looks like a fixed
+/// bar to a pairwise comparison (kata 74p2). The page stays one page, so
+/// the documented result is unchanged; only scan targets use this, since a
+/// repeated passage can admit another valid stitch.
+pub fn repeat_passage(c: &Case, page: &mut Rows) {
+    let mut rng = Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15);
+    if c.cuts.len() < 2 || rng.below(2) == 0 {
+        return;
+    }
+    let i = rng.below(c.cuts.len() - 1);
+    let (a, b) = (&c.cuts[i], &c.cuts[i + 1]);
+    let room = a.h.min(b.h);
+    let len = 1 + rng.below(room);
+    let at = rng.below(room - len + 1);
+    let passage: Rows = page[a.y + at..a.y + at + len].to_vec();
+    for (k, row) in passage.into_iter().enumerate() {
+        page[b.y + at + k] = row;
+    }
 }
