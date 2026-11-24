@@ -96,7 +96,10 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let output = &std::fs::canonicalize(folder)
         .with_context(|| format!("finding {}", folder.display()))?
         .join(name);
-    check_output(output, shots, force)?;
+    // Taken once: a file keeps its identity when it is moved, so an input
+    // moved onto the output name while encoding is still recognised.
+    let identities: Vec<_> = shots.iter().map(|s| identity(s)).collect();
+    check_output(output, shots, &identities, force)?;
     let start = Instant::now();
     let inputs = shots
         .par_iter()
@@ -121,7 +124,7 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let composed = Instant::now();
     if force {
         // Again just before replacing: the folder may have changed meanwhile.
-        check_output(output, shots, true)?;
+        check_output(output, shots, &identities, true)?;
     }
     png_io::publish(output, force, |file| {
         png_io::write_to(file, &image, &metadata[0])
@@ -143,14 +146,20 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
 // Refuses before any decoding; `publish` refuses again if the name appears
 // meanwhile. Inputs are compared by file identity, so a symlink, a hard link
 // or another spelling on a case-insensitive file system is caught too.
-fn check_output(output: &Path, shots: &[PathBuf], force: bool) -> Result<()> {
+fn check_output(
+    output: &Path,
+    shots: &[PathBuf],
+    inputs: &[Option<Identity>],
+    force: bool,
+) -> Result<()> {
     if std::fs::symlink_metadata(output).is_err() {
         return Ok(());
     }
     let target = identity(output);
-    if let Some(shot) = shots
+    if let Some((shot, _)) = shots
         .iter()
-        .find(|s| target.is_some() && identity(s) == target)
+        .zip(inputs)
+        .find(|(_, id)| target.is_some() && **id == target)
     {
         bail!(
             "{} is the input {}; not overwriting it",
@@ -167,13 +176,18 @@ fn check_output(output: &Path, shots: &[PathBuf], force: bool) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn identity(path: &Path) -> Option<(u64, u64)> {
+type Identity = (u64, u64);
+#[cfg(not(unix))]
+type Identity = PathBuf;
+
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<Identity> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn identity(path: &Path) -> Option<PathBuf> {
+fn identity(path: &Path) -> Option<Identity> {
     std::fs::canonicalize(path).ok()
 }
 
@@ -331,5 +345,28 @@ fn print_report(s: &Scanned) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_output, identity};
+
+    #[test]
+    fn an_input_moved_onto_the_output_is_refused() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let shot = dir.path().join("shot.png");
+        std::fs::write(&shot, b"input")?;
+        let out = dir.path().join("out.png");
+        let shots = [shot.clone()];
+        let inputs = [identity(&shot)];
+        check_output(&out, &shots, &inputs, true)?;
+        std::fs::rename(&shot, &out)?;
+        let moved = check_output(&out, &shots, &inputs, true).map_err(|e| e.to_string());
+        assert!(
+            moved.as_ref().is_err_and(|e| e.contains("is the input")),
+            "an input moved onto the output was not recognised: {moved:?}"
+        );
+        Ok(())
     }
 }
