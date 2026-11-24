@@ -62,7 +62,7 @@ Text that repeats exactly, such as the same log line printed many times, can fit
 Size limits keep a hostile or broken file from exhausting memory:
 
 - An input over 2^28 pixels (16384 x 16384) is refused before any pixel memory is allocated. Its header says how big it is, so a tiny file declaring a huge image is refused too.
-- The output canvas may be at most four times the pixels of the shots placed on it. Shots shifted sideways in a long staircase can otherwise make a canvas that is mostly background.
+- The output canvas may be at most four times the pixels of the shots placed on it, because shots shifted sideways in a long staircase can otherwise make a canvas that is mostly background. It may also be at most 2^28 pixels, so `stitch` can always read its own output again. `scan` reports a group over either limit as unjoinable, and still reports the other groups.
 - Only regular files are read; a pipe or device named as a shot is refused.
 
 ## Scanning a folder

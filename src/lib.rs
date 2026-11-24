@@ -169,6 +169,11 @@ pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
         .collect();
     let (width, height, placements) =
         place(&sizes, &order, &steps, header).map_err(anyhow::Error::msg)?;
+    let placed = sizes
+        .iter()
+        .map(|&(w, h)| w.saturating_mul(h))
+        .fold(0usize, usize::saturating_add);
+    canvas_size(width, height, placed)?;
     let joins = order.windows(2).map(|w| edges[w[0]][w[1]]).collect();
     let first = &frames[order[0]];
     Ok(Plan {
@@ -262,28 +267,34 @@ fn background(width: usize, rows: Range<usize>, pixel: impl Fn(usize, usize) -> 
     background.to_le_bytes()
 }
 
+/// Checks a canvas of `width` x `height` with `placed` pixels drawn on it
+/// and returns its size. Most of a canvas is drawn from the frames, so four
+/// times their pixels bounds the background a staircase of sideways shifts
+/// can add; and a canvas over [`png_io::MAX_PIXELS`] could not be read again.
+fn canvas_size(width: usize, height: usize, placed: usize) -> Result<usize> {
+    let size = width.saturating_mul(height);
+    ensure!(
+        size <= png_io::MAX_PIXELS,
+        "canvas {width}x{height} is over the limit of {} pixels",
+        png_io::MAX_PIXELS
+    );
+    ensure!(
+        size <= placed.saturating_mul(4),
+        "canvas {width}x{height} is over 4 times the {placed} pixels placed on it"
+    );
+    Ok(size)
+}
+
 /// # Errors
-/// Returns an error if the canvas exceeds four times the placed frames'
-/// pixels, or memory.
+/// Returns an error if the canvas is over the limits of `canvas_size`, or
+/// memory.
 pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
-    // Most of the canvas is drawn from the frames; the cap bounds the
-    // background a staircase of sideways shifts can add.
     let placed = plan
         .placements
         .iter()
         .map(|p| frames[p.frame].pixels.len())
         .fold(0usize, usize::saturating_add);
-    let size = plan
-        .width
-        .checked_mul(plan.height)
-        .filter(|&size| size <= placed.saturating_mul(4))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "canvas {}x{} is over 4 times the {placed} pixels placed on it",
-                plan.width,
-                plan.height
-            )
-        })?;
+    let size = canvas_size(plan.width, plan.height, placed)?;
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(size)?;
     pixels.resize(size, plan.background);
@@ -295,6 +306,24 @@ pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
         }
     }
     Frame::new(plan.width, pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canvas_size, png_io::MAX_PIXELS};
+
+    #[test]
+    fn canvas_is_capped_at_the_read_limit() {
+        assert_eq!(canvas_size(16384, 16384, usize::MAX).ok(), Some(MAX_PIXELS));
+        let over = canvas_size(16384, 16385, usize::MAX).map_err(|e| e.to_string());
+        assert!(
+            over.as_ref()
+                .is_err_and(|e| e.contains("16384x16385") && e.contains("limit")),
+            "canvas over the read limit accepted: {over:?}"
+        );
+        let wrapped = canvas_size(usize::MAX, 2, usize::MAX).map_err(|e| e.to_string());
+        assert!(wrapped.is_err(), "overflowing canvas accepted");
+    }
 }
 
 #[cfg(kani)]

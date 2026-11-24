@@ -375,6 +375,54 @@ fn two_continuations_are_ambiguous() -> Result<()> {
     Ok(())
 }
 
+// Eight noise shots 20 wide, each 188 rows below and `dx` columns right of
+// the last. With dx = 10 they make a 90x1516 canvas, over four times their
+// 32000 pixels.
+fn staircase(dx: usize) -> Result<Vec<Shot>> {
+    let mut rng = Rng(41);
+    let page: Page = (0..1516)
+        .map(|_| {
+            (0..90)
+                .map(|_| {
+                    let b = rng.next().to_le_bytes();
+                    [b[0], b[1], b[2], 255]
+                })
+                .collect()
+        })
+        .collect();
+    (0..8)
+        .map(|i| shot(&format!("s{i}.png"), &crop(&page, dx * i, 20, 188 * i, 200)))
+        .collect()
+}
+
+#[test]
+fn group_over_the_canvas_cap_is_unjoinable() -> Result<()> {
+    let straight = scan(&staircase(0)?)?;
+    assert_eq!(
+        straight
+            .groups
+            .iter()
+            .map(|g| g.ids.len())
+            .collect::<Vec<_>>(),
+        [8],
+        "straight column of shots"
+    );
+    let stairs = scan(&staircase(10)?)?;
+    assert!(stairs.groups.is_empty(), "staircase over the cap grouped");
+    assert!(
+        stairs.unjoinable.iter().any(|u| u.shots.len() == 8
+            && u.reason.contains("90x1516")
+            && u.reason.contains("4 times")),
+        "staircase not reported as unjoinable: {:?}",
+        stairs
+            .unjoinable
+            .iter()
+            .map(|u| &u.reason)
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 #[test]
 fn oversized_png_is_unreadable_and_the_rest_still_groups() -> Result<()> {
     let dir = tempfile::tempdir()?;
