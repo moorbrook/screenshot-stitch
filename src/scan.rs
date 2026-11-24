@@ -10,6 +10,7 @@ use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 
 /// Fewest matching rows for a scan to join a pair. `plan` accepts three,
 /// which suits shots a person picked; across every pair of a folder that
@@ -364,58 +365,83 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     }
     let mut sizes: Vec<_> = by_size.into_values().collect();
     sizes.sort_unstable();
+    let content = |i: usize| shots[i].signature.content();
     let mut dropped = vec![false; shots.len()];
     let mut sets = Vec::new();
-    for ids in sizes {
-        // Whether each pair is identical (Some(true)) or nearly (Some(false)).
-        let n = ids.len();
-        let mut same = vec![vec![None::<bool>; n]; n];
+    for mut ids in sizes {
+        // Identical shots first: classes in name order, each named by its
+        // first shot.
+        let mut classes: Vec<Vec<usize>> = Vec::new();
+        let mut by_hash: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
+        ids.sort_unstable();
+        for &i in &ids {
+            // Each row's hash over the full width: a short key that equal
+            // signatures share, confirmed by the full comparison below.
+            let mut hasher = rustc_hash::FxHasher::default();
+            let s = &shots[i].signature;
+            for y in 0..s.height() {
+                s.prefix(y, s.width()).hash(&mut hasher);
+            }
+            let candidates = by_hash.entry(hasher.finish()).or_default();
+            if let Some(&c) = candidates
+                .iter()
+                .find(|&&c| content(classes[c][0]) == content(i))
+            {
+                classes[c].push(i);
+            } else {
+                candidates.push(classes.len());
+                classes.push(vec![i]);
+            }
+        }
+        let n = classes.len();
+        let mut near = vec![vec![false; n]; n];
         for i in 0..n {
             for j in i + 1..n {
-                let (sa, sb) = (&shots[ids[i]].signature, &shots[ids[j]].signature);
-                same[i][j] = if sa.content() == sb.content() {
-                    Some(true)
-                } else if near_duplicate(sa, sb) {
-                    Some(false)
-                } else {
-                    None
-                };
-                same[j][i] = same[i][j];
+                let (a, b) = (classes[i][0], classes[j][0]);
+                near[i][j] = near_duplicate(&shots[a].signature, &shots[b].signature);
+                near[j][i] = near[i][j];
             }
         }
         // Near duplicates need not chain (A nearly B, B nearly C, A not
-        // nearly C), so a cluster collapses onto a shot that matches every
-        // other member, the first by name; without one it is ambiguous.
-        // Either way the result does not depend on which name sorts first.
-        for cluster in clusters(&same) {
-            if cluster.len() < 2 {
+        // nearly C), so a cluster collapses onto a class that matches every
+        // other class, the first by name; without one it is ambiguous.
+        for cluster in clusters(&near) {
+            let members: Vec<usize> = cluster
+                .iter()
+                .flat_map(|&c| classes[c].iter().copied())
+                .collect();
+            if members.len() < 2 {
                 continue;
             }
             let center = cluster
                 .iter()
                 .copied()
-                .find(|&c| cluster.iter().all(|&o| o == c || same[c][o].is_some()));
-            let members: Vec<usize> = cluster.iter().map(|&i| ids[i]).collect();
+                .filter(|&c| cluster.iter().all(|&o| o == c || near[c][o]))
+                .min_by_key(|&c| classes[c][0]);
             for &m in &members {
                 dropped[m] = true;
             }
-            match center {
-                Some(c) => {
-                    dropped[ids[c]] = false;
-                    let copies: Vec<usize> = cluster.iter().copied().filter(|&o| o != c).collect();
-                    sets.push(Duplicate {
-                        kept: shots[ids[c]].name.clone(),
-                        copies: copies.iter().map(|&o| shots[ids[o]].name.clone()).collect(),
-                        exact: copies.iter().all(|&o| same[c][o] == Some(true)),
-                    });
-                }
-                None => report.ambiguous.push(Ambiguous {
+            if let Some(c) = center {
+                let kept = classes[c][0];
+                dropped[kept] = false;
+                let mut copies: Vec<usize> =
+                    members.iter().copied().filter(|&m| m != kept).collect();
+                copies.sort_unstable();
+                sets.push(Duplicate {
+                    kept: shots[kept].name.clone(),
+                    copies: copies.iter().map(|&o| shots[o].name.clone()).collect(),
+                    exact: cluster.len() == 1,
+                });
+            } else {
+                let mut members = members;
+                members.sort_unstable();
+                report.ambiguous.push(Ambiguous {
                     shots: names(shots, &members),
                     reason: format!(
                         "{} are near duplicates in a chain, and none matches all the others",
                         names(shots, &members).join(", ")
                     ),
-                }),
+                });
             }
         }
     }
@@ -425,7 +451,7 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
 }
 
 /// Connected components of the relation `same`, each in index order.
-fn clusters(same: &[Vec<Option<bool>>]) -> Vec<Vec<usize>> {
+fn clusters(same: &[Vec<bool>]) -> Vec<Vec<usize>> {
     let mut seen = vec![false; same.len()];
     let mut out = Vec::new();
     for start in 0..same.len() {
@@ -438,7 +464,7 @@ fn clusters(same: &[Vec<Option<bool>>]) -> Vec<Vec<usize>> {
         while let Some(&i) = cluster.get(next) {
             next += 1;
             for j in 0..same.len() {
-                if !seen[j] && same[i][j].is_some() {
+                if !seen[j] && same[i][j] {
                     seen[j] = true;
                     cluster.push(j);
                 }
