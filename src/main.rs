@@ -100,6 +100,9 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     // moved onto the output name while encoding is still recognised.
     let identities: Vec<_> = shots.iter().map(|s| identity(s)).collect();
     check_output(output, shots, &identities, force)?;
+    // --force replaces only a file that was there at this check; a name that
+    // appears later is never written over.
+    let replace = force && std::fs::symlink_metadata(output).is_ok();
     let start = Instant::now();
     let inputs = shots
         .par_iter()
@@ -126,10 +129,10 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     // before the rename.
     png_io::publish(
         output,
-        force,
+        replace,
         |file| png_io::write_to(file, &image, &metadata[0]),
         || {
-            if force {
+            if replace {
                 check_output(output, shots, &identities, true)?;
             }
             Ok(())
