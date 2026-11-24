@@ -839,3 +839,306 @@ fn a_fifo_is_refused_without_blocking() -> Result<()> {
     );
     Ok(())
 }
+
+/// A tall page of text-like rows on a light background, and the window
+/// chrome of a page with a header and footer fixed to the window: each
+/// region capture crops the window by its own top, bottom, left and right.
+struct Window {
+    page: Vec<Vec<Pixel>>,
+    header: Vec<Vec<Pixel>>,
+    footer: Vec<Vec<Pixel>>,
+    width: usize,
+    height: usize,
+}
+
+const PAGE_BG: Pixel = [250, 250, 250, 255];
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(n).unwrap_or(1)).unwrap_or(0)
+    }
+}
+
+/// A copy of `frame`, as `Frame` is not `Clone`.
+fn copy(frame: &Frame) -> Result<Frame> {
+    let pixels = (0..frame.height())
+        .flat_map(|y| frame.row(y).to_vec())
+        .collect();
+    Frame::new(frame.width(), pixels)
+}
+
+impl Window {
+    fn new(width: usize, height: usize, page_rows: usize) -> Self {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let text = |rng: &mut Rng, bg: Pixel, ink: u8, from: usize, to: usize| {
+            let mut row = vec![bg; width];
+            let mut x = from + rng.below(20);
+            while x + 12 < to {
+                let len = 2 + rng.below(9);
+                let shade = u8::try_from(rng.below(200)).unwrap_or(0);
+                row[x..x + len].fill([ink, shade, 40, 255]);
+                x += len + 1 + rng.below(25);
+            }
+            row
+        };
+        let page = (0..page_rows)
+            .map(|_| match rng.below(5) {
+                0 => vec![PAGE_BG; width],
+                _ => text(&mut rng, PAGE_BG, 20, 30, width - 30),
+            })
+            .collect();
+        // A dark header with a title at its left only, as on most sites.
+        let dark = [34, 51, 68, 255];
+        let header = (0..24)
+            .map(|k| {
+                if (6..18).contains(&k) {
+                    text(&mut rng, dark, 230, 8, 150)
+                } else {
+                    vec![dark; width]
+                }
+            })
+            .collect();
+        // A grey footer under a border line, its text at the left.
+        let grey = [238, 238, 238, 255];
+        let footer = (0..16)
+            .map(|k| match k {
+                0 => vec![[200, 200, 200, 255]; width],
+                6..=11 => text(&mut rng, grey, 60, 6, 120),
+                _ => vec![grey; width],
+            })
+            .collect();
+        Self {
+            page,
+            header,
+            footer,
+            width,
+            height,
+        }
+    }
+
+    /// Window row `r` at page scroll `scroll`.
+    fn row(&self, scroll: usize, r: usize) -> &[Pixel] {
+        let foot = self.height - self.footer.len();
+        if r < self.header.len() {
+            &self.header[r]
+        } else if r >= foot {
+            &self.footer[r - foot]
+        } else {
+            &self.page[scroll + r]
+        }
+    }
+
+    /// A region capture: the window at `scroll`, cropped by `[top, bottom,
+    /// left, right]` pixels.
+    fn shot(&self, scroll: usize, [top, bottom, left, right]: [usize; 4]) -> Result<Frame> {
+        let pixels = (top..self.height - bottom)
+            .flat_map(|r| {
+                self.row(scroll, r)[left..self.width - right]
+                    .iter()
+                    .copied()
+            })
+            .collect();
+        Frame::new(self.width - left - right, pixels)
+    }
+}
+
+#[test]
+fn region_captures_find_shifted_bars() -> Result<()> {
+    let window = Window::new(420, 300, 1000);
+    // Scroll positions in scroll order, with crops that move the header by
+    // up to 20 rows and the columns by up to 37. The second shot shows only
+    // the footer's border and three grey rows, which no row of text places
+    // sideways.
+    let shots = [
+        (0, [3, 0, 10, 4]),
+        (150, [20, 12, 0, 30]),
+        (310, [9, 5, 37, 0]),
+        (470, [14, 2, 22, 11]),
+    ];
+    let frames = shots
+        .iter()
+        .map(|&(scroll, crop)| window.shot(scroll, crop))
+        .collect::<Result<Vec<_>>>()?;
+    // The page with the header drawn once from the first shot and the
+    // footer once from the last, each row from the lowest-starting shot that
+    // holds it, over that shot's columns.
+    let left = shots.iter().map(|s| s.1[2]).min().unwrap_or(0);
+    let right = window.width - shots.iter().map(|s| s.1[3]).min().unwrap_or(0);
+    let (head, foot) = (window.header.len(), window.height - window.footer.len());
+    let mut expected: Vec<Vec<Pixel>> = Vec::new();
+    let mut owner_rows = |scroll: usize, crop: [usize; 4], rows: std::ops::Range<usize>| {
+        for r in rows {
+            let mut row = vec![PAGE_BG; right - left];
+            let from = crop[2].max(left) - left;
+            let to = window.width - crop[3] - left;
+            row[from..to].copy_from_slice(&window.row(scroll, r)[crop[2]..window.width - crop[3]]);
+            expected.push(row);
+        }
+    };
+    for (i, &(scroll, crop)) in shots.iter().enumerate() {
+        let start = if i == 0 { crop[0] } else { head };
+        let end = shots
+            .get(i + 1)
+            .map_or(window.height - crop[1], |next| head + next.0 - scroll);
+        owner_rows(scroll, crop, start..end.min(foot).max(start));
+        if i + 1 == shots.len() {
+            owner_rows(scroll, crop, foot..window.height - crop[1]);
+        }
+    }
+    for order in [[0, 1, 2, 3], [2, 0, 3, 1], [3, 2, 1, 0]] {
+        let input: Vec<Frame> = order
+            .iter()
+            .map(|&i| copy(&frames[i]))
+            .collect::<Result<_>>()?;
+        let image = compose(&input, &plan(&input)?)?;
+        assert_eq!(
+            (image.width(), image.height()),
+            (right - left, expected.len()),
+            "canvas for input order {order:?}"
+        );
+        for (y, row) in expected.iter().enumerate() {
+            assert!(
+                image.row(y) == row.as_slice(),
+                "row {y} for input order {order:?}: a bar repeated or a shot misplaced"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_texture_repeating_every_few_rows_places_nothing() -> Result<()> {
+    // A dithered gradient repeats every 8 rows. Two shots whose only shared
+    // rows lie inside it fit every shift by a multiple of 8, and the one
+    // with the most matching rows is not the scroll: refuse rather than
+    // guess.
+    let width = 300;
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let page: Vec<Vec<Pixel>> = (0..320)
+        .map(|y| {
+            if (60..260).contains(&y) {
+                let phase = u8::try_from(y % 8).unwrap_or(0);
+                (0..width)
+                    .map(|x| {
+                        let level = u8::try_from(x * 200 / width).unwrap_or(0);
+                        let dither = u8::from((x + usize::from(phase) * 3) % 8 < 3);
+                        [level + dither, 120, 200 - level, 255]
+                    })
+                    .collect()
+            } else {
+                let mut row = vec![PAGE_BG; width];
+                let mut x = 10 + rng.below(20);
+                while x + 12 < width {
+                    let len = 2 + rng.below(9);
+                    row[x..x + len].fill([20, u8::try_from(rng.below(200)).unwrap_or(0), 40, 255]);
+                    x += len + 1 + rng.below(25);
+                }
+                row
+            }
+        })
+        .collect();
+    let shot = |rows: std::ops::Range<usize>| {
+        Frame::new(width, page[rows].iter().flatten().copied().collect())
+    };
+    // The shots share page rows 140..150, all inside the texture.
+    let frames = [shot(0..150)?, shot(140..300)?];
+    let planned = plan(&frames).map(|p| p.height);
+    assert!(
+        planned.is_err(),
+        "placed shots that share only a repeating texture: {planned:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_sticky_header_that_changes_is_drawn_from_the_shot_above() -> Result<()> {
+    // Under the fixed bar, each shot but the first shows a sticky header
+    // naming the current section, different in every shot, over 20 rows
+    // that the shot above shows as page. A third of each overlap differs
+    // there, so the join holds only with those rows set aside as chrome,
+    // and the image shows the page there, not any shot's sticky header.
+    let window = Window::new(420, 300, 1000);
+    let crop = [6, 4, 10, 10];
+    let scrolls = [0, 200, 400, 600];
+    let head = window.header.len();
+    let mut rng = Rng(77);
+    let frames = scrolls
+        .iter()
+        .map(|&scroll| {
+            let mut frame = window.shot(scroll, crop)?;
+            if scroll > 0 {
+                let width = frame.width();
+                let mut pixels: Vec<Pixel> = (0..frame.height())
+                    .flat_map(|y| frame.row(y).to_vec())
+                    .collect();
+                for r in head - crop[0]..head - crop[0] + 20 {
+                    let row = &mut pixels[r * width..(r + 1) * width];
+                    row.fill([240, 244, 248, 255]);
+                    let mut x = 12 + rng.below(30);
+                    while x + 12 < width / 2 {
+                        let len = 2 + rng.below(9);
+                        row[x..x + len].fill([
+                            30,
+                            30,
+                            u8::try_from(rng.below(250)).unwrap_or(0),
+                            255,
+                        ]);
+                        x += len + 1 + rng.below(12);
+                    }
+                }
+                frame = Frame::new(width, pixels)?;
+            }
+            Ok(frame)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let image = compose(&frames, &plan(&frames)?)?;
+    let foot = window.height - window.footer.len();
+    let last = scrolls[scrolls.len() - 1];
+    let expected: Vec<&[Pixel]> = (crop[0]..head)
+        .map(|r| window.row(0, r))
+        .chain((head..foot).map(|r| window.row(0, r)))
+        .chain(
+            (head..last + foot)
+                .filter(|&p| p >= foot)
+                .map(|p| &window.page[p][..]),
+        )
+        .chain((foot..window.height - crop[1]).map(|r| window.row(last, r)))
+        .collect();
+    assert_eq!(image.height(), expected.len(), "canvas height");
+    for (y, row) in expected.iter().enumerate() {
+        assert!(
+            image.row(y) == &row[crop[2]..window.width - crop[3]],
+            "row {y}: a shot's sticky header drawn over the page"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn two_versions_of_one_page_are_refused_quickly() -> Result<()> {
+    // Two runs of one log differ in a single line, and each is shot from
+    // top to bottom: many pairs join across the versions, but no single
+    // scroll holds every shot. The chain search must find that without
+    // trying every order.
+    let one = Window::new(420, 300, 1000);
+    let mut other = Window::new(420, 300, 1000);
+    other.page[520] = vec![[200, 30, 30, 255]; 420];
+    let mut frames = Vec::new();
+    for window in [&one, &other] {
+        for scroll in (0..=700).step_by(35) {
+            frames.push(window.shot(scroll, [0, 0, 0, 0])?);
+        }
+    }
+    let start = std::time::Instant::now();
+    assert!(plan(&frames).is_err(), "joined shots of two versions");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "the chain search took {:?}",
+        start.elapsed()
+    );
+    Ok(())
+}

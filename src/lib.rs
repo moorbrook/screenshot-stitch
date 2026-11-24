@@ -1,4 +1,5 @@
 //! Content-based placement and composition of scrolling screenshots.
+mod bars;
 mod matcher;
 pub mod png_io;
 pub mod prefilter;
@@ -73,51 +74,15 @@ pub struct Plan {
     pub width: usize,
     pub height: usize,
     pub placements: Vec<Placement>,
-    /// The join between each placement and the next.
+    /// Rows of an upper shot drawn over the lower shot's chrome, after the
+    /// placements.
+    pub overlays: Vec<Placement>,
+    /// The join between each placement and the next, between their bodies:
+    /// the next frame's row `headers[next]` lies on the previous frame's row
+    /// `headers[previous] + dy`.
     pub joins: Vec<Edge>,
-}
-
-fn fixed_rows(frames: &[&Signature], limit: usize, bottom: bool) -> usize {
-    let width = frames.iter().map(|f| f.width()).min().unwrap_or_default();
-    let mut ink = false;
-    let count = (0..limit)
-        .take_while(|&i| {
-            let row = |f: &Signature| if bottom { f.height() - 1 - i } else { i };
-            let y = row(frames[0]);
-            let equal = frames[1..]
-                .iter()
-                .all(|f| frames[0].same_prefix(y, f, row(f), width));
-            ink = ink || (equal && !frames[0].uniform_prefix(y, width));
-            equal
-        })
-        .count();
-    // Full rows can be compared directly at equal widths. Across different
-    // widths a strip of the scrolling background alone cannot identify a bar.
-    let distinct_band = count > 0
-        && count < limit
-        && frames.iter().all(|f| {
-            let (last, next) = if bottom {
-                (f.height() - count, f.height() - count - 1)
-            } else {
-                (count - 1, count)
-            };
-            f.pixel(0, last) != f.pixel(0, next)
-        });
-    if ink || distinct_band || frames.iter().all(|f| f.width() == width) {
-        count
-    } else {
-        0
-    }
-}
-
-/// Rows of fixed header and footer shared by every frame.
-pub(crate) fn fixed_header_footer(frames: &[&Signature]) -> (usize, usize) {
-    if frames.len() < 2 {
-        return (0, 0);
-    }
-    let min_height = frames.iter().map(|f| f.height()).min().unwrap_or_default();
-    let header = fixed_rows(frames, min_height, false);
-    (header, fixed_rows(frames, min_height - header, true))
+    /// Fixed header rows of each input frame.
+    pub headers: Vec<usize>,
 }
 
 /// Finds a complete chain; the error names two input indices at the break.
@@ -138,7 +103,9 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
                 y: 0,
                 rows: 0..frame.height(),
             }],
+            overlays: vec![],
             joins: vec![],
+            headers: vec![0],
         });
     }
     let signatures = frames
@@ -161,22 +128,35 @@ pub fn plan_signatures(frames: &[Signature]) -> Result<Plan> {
 /// Refuses disconnected inputs and unrepresentable canvas dimensions.
 pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
     ensure!(!frames.is_empty(), "no input frames");
-    let (header, footer) = fixed_header_footer(frames);
-    let (order, edges) = matcher::chain(frames, header, footer)?;
+    let bars = bars::fixed_bars(frames);
+    let (order, edges) = matcher::chain(frames, &bars)?;
+    let headers: Vec<usize> = bars.iter().map(|&(header, _)| header).collect();
     let sizes: Vec<(usize, usize)> = frames.iter().map(|f| (f.width(), f.height())).collect();
-    let steps: Vec<(usize, i64)> = order
+    let joins: Vec<Edge> = order.windows(2).map(|w| edges[w[0]][w[1]]).collect();
+    let cuts = order
         .windows(2)
-        .map(|w| (edges[w[0]][w[1]].dy, edges[w[0]][w[1]].dx))
+        .zip(&joins)
+        .map(|(w, &e)| upper_chrome(frames[w[0]], bars[w[0]], frames[w[1]], bars[w[1]], e))
+        .collect::<Result<Vec<_>>>()?;
+    let steps: Vec<Step> = order
+        .windows(2)
+        .zip(joins.iter().zip(&cuts))
+        .map(|(w, (e, &cut))| Step {
+            end: headers[w[0]] + e.dy,
+            start: headers[w[1]],
+            dx: e.dx,
+            cover: cut,
+        })
         .collect();
-    let (width, height, placements) =
-        place(&sizes, &order, &steps, header).map_err(anyhow::Error::msg)?;
+    let (width, height, placements, overlays) =
+        place(&sizes, &order, &steps).map_err(anyhow::Error::msg)?;
     let placed = sizes
         .iter()
         .map(|&(w, h)| w.saturating_mul(h))
         .fold(0usize, usize::saturating_add);
     canvas_size(width, height, placed)?;
-    let joins = order.windows(2).map(|w| edges[w[0]][w[1]]).collect();
     let first = &frames[order[0]];
+    let (header, footer) = bars[order[0]];
     Ok(Plan {
         joins,
         background: background(first.width(), header..first.height() - footer, |x, y| {
@@ -185,25 +165,104 @@ pub fn plan_refs(frames: &[&Signature]) -> Result<Plan> {
         width,
         height,
         placements,
+        overlays,
+        headers,
     })
 }
 
-/// Canvas width, height and placements for the frames of `sizes` (width,
-/// height) taken in `order`, where `steps[i]` is the (dy, dx) of frame
-/// `order[i + 1]` in the scrolling body of `order[i]`. Header rows are kept
-/// only from the first frame; each later frame starts below its header, and
-/// each frame but the last ends where the next one starts.
+/// Rows at the top of `below`'s body to draw again from `above`, at the
+/// join `e`. Chrome lies near a screen edge: a block of rows that differ
+/// between the two shots (rows of one colour that match do not split it)
+/// belongs to the shot whose edge it is nearer, and a block at the top of
+/// the overlap to the lower shot. Another block in the upper half
+/// of the overlap is the lower shot's (a sticky header that changes from
+/// shot to shot) and is drawn from the upper shot; a block in the lower
+/// half is the upper shot's (a badge or a fade above a footer) and is
+/// drawn from the lower shot, as every overlap row is by default.
+fn upper_chrome(
+    above: &Signature,
+    (above_header, above_footer): (usize, usize),
+    below: &Signature,
+    (below_header, below_footer): (usize, usize),
+    e: Edge,
+) -> Result<usize> {
+    let above_body = above.height() - above_header - above_footer;
+    let below_body = below.height() - below_header - below_footer;
+    let overlap = above_body.saturating_sub(e.dy).min(below_body);
+    let ax = usize::try_from(e.dx.max(0))?;
+    let bx = usize::try_from((-e.dx).max(0))?;
+    let width = (above.width() - ax).min(below.width() - bx);
+    let (power, ones) = (0..width).fold((1u64, 0u64), |(p, o), _| {
+        (
+            p.wrapping_mul(signature::BASE),
+            o.wrapping_mul(signature::BASE).wrapping_add(1),
+        )
+    });
+    let mut cut = 0;
+    // The rows before the first equal row that is not one colour touch
+    // the lower shot's top: its chrome, wherever the block ends.
+    let mut leading = true;
+    let mut block: Option<(usize, usize)> = None;
+    for j in 0..=overlap {
+        let differs = j < overlap && {
+            let y = below_header + j;
+            let hash = below.segment(y, bx, width, power);
+            let equal = hash == above.segment(above_header + e.dy + j, ax, width, power);
+            if equal && hash == ones.wrapping_mul(u64::from(below.pixel(bx, y))) {
+                continue;
+            }
+            !equal
+        };
+        if !differs && j < overlap && leading {
+            leading = false;
+            if let Some((_, end)) = block.take() {
+                cut = end;
+            }
+            continue;
+        }
+        match (differs, block) {
+            (true, Some((start, _))) => block = Some((start, j + 1)),
+            (true, None) => block = Some((j, j + 1)),
+            (false, Some((start, end))) => {
+                if start + end < overlap {
+                    cut = end;
+                }
+                block = None;
+            }
+            (false, None) => {}
+        }
+    }
+    Ok(cut)
+}
+
+/// One join of the chain, in frame rows: the upper frame is drawn down to
+/// its row `end`, the lower one from its row `start` on, `dx` columns to
+/// the right, and the upper frame's next `cover` rows are drawn again over
+/// the lower frame's first rows.
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    end: usize,
+    start: usize,
+    dx: i64,
+    cover: usize,
+}
+
+/// Canvas width, height, placements and overlays for the frames of `sizes`
+/// (width, height) taken in `order`, joined by `steps`. The first frame
+/// starts at its top and the last ends at its bottom. Overlays come in
+/// reverse chain order, so that a higher frame's rows are drawn last.
 ///
-/// Every placement it returns lies inside the canvas and inside its frame,
-/// so [`compose`] indexes in bounds (`proofs::place_fits_the_canvas`). It
-/// returns a plain message rather than an anyhow error, whose construction
-/// Kani 0.68 cannot compile.
+/// Every placement and overlay it returns lies inside the canvas and inside
+/// its frame, and the placements tile the canvas height, so [`compose`]
+/// indexes in bounds (`proofs::place_fits_the_canvas`). It returns a plain
+/// message rather than an anyhow error, whose construction Kani 0.68
+/// cannot compile.
+#[allow(clippy::type_complexity)]
 fn place(
     sizes: &[(usize, usize)],
     order: &[usize],
-    steps: &[(usize, i64)],
-    header: usize,
-) -> std::result::Result<(usize, usize, Vec<Placement>), &'static str> {
+    steps: &[Step],
+) -> std::result::Result<(usize, usize, Vec<Placement>, Vec<Placement>), &'static str> {
     if order.is_empty() || steps.len() + 1 != order.len() {
         return Err("no join between each pair of placed frames");
     }
@@ -214,13 +273,14 @@ fn place(
     let mut spans = Vec::with_capacity(order.len());
     for (i, &id) in order.iter().enumerate() {
         let &(width, height) = sizes.get(id).ok_or("frame out of range")?;
-        let start = if i == 0 { 0 } else { header };
-        let end = match steps.get(i) {
-            Some(&(dy, _)) => header.checked_add(dy),
-            None => Some(height),
+        let start = i
+            .checked_sub(1)
+            .and_then(|p| steps.get(p))
+            .map_or(0, |s| s.start);
+        let end = steps.get(i).map_or(height, |s| s.end);
+        if start > end || end > height {
+            return Err("join outside its frame's rows");
         }
-        .filter(|&end| start <= end && end <= height)
-        .ok_or("join outside its frame's rows")?;
         left = left.min(x);
         right = right.max(
             i64::try_from(width)
@@ -230,23 +290,39 @@ fn place(
         );
         spans.push((id, x, y, start..end));
         y = y.checked_add(end - start).ok_or("canvas height overflow")?;
-        if let Some(&(_, dx)) = steps.get(i) {
-            x = x.checked_add(dx).ok_or("canvas offset overflow")?;
+        if let Some(step) = steps.get(i) {
+            x = x.checked_add(step.dx).ok_or("canvas offset overflow")?;
         }
     }
+    let mut covers = Vec::with_capacity(steps.len());
+    for (i, step) in steps.iter().enumerate().rev() {
+        let (id, x, _, _) = spans[i];
+        let (_, _, below, _) = spans[i + 1];
+        let &(_, height) = sizes.get(id).ok_or("frame out of range")?;
+        let rows = step.end..step.end.checked_add(step.cover).ok_or("cover overflow")?;
+        if rows.end > height || below.checked_add(step.cover).is_none_or(|b| b > y) {
+            return Err("cover outside its frame's rows or the canvas");
+        }
+        covers.push((id, x, below, rows));
+    }
     let width = usize::try_from(right.abs_diff(left)).map_err(|_| "canvas too wide")?;
+    let at = |(frame, x, y, rows): (usize, i64, usize, Range<usize>)| {
+        Ok(Placement {
+            frame,
+            x: usize::try_from(x.abs_diff(left)).map_err(|_| "canvas too wide")?,
+            y,
+            rows,
+        })
+    };
     let placements = spans
         .into_iter()
-        .map(|(frame, x, y, rows)| {
-            Ok(Placement {
-                frame,
-                x: usize::try_from(x.abs_diff(left)).map_err(|_| "canvas too wide")?,
-                y,
-                rows,
-            })
-        })
+        .map(at)
         .collect::<std::result::Result<_, &'static str>>()?;
-    Ok((width, y, placements))
+    let overlays = covers
+        .into_iter()
+        .map(at)
+        .collect::<std::result::Result<_, &'static str>>()?;
+    Ok((width, y, placements, overlays))
 }
 
 /// The commonest colour on the left and right edges of the scrolling rows
@@ -299,7 +375,7 @@ pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(size)?;
     pixels.resize(size, plan.background);
-    for p in &plan.placements {
+    for p in plan.placements.iter().chain(&plan.overlays) {
         let frame = &frames[p.frame];
         for (i, row) in p.rows.clone().enumerate() {
             let start = (p.y + i) * plan.width + p.x;
@@ -337,19 +413,20 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::place;
+    use super::{Step, place};
 
-    /// For N frames of any size, joined in order by any (dy, dx), with any
-    /// header (full integer ranges), `place` either refuses or returns
-    /// placements that lie inside their frames and the canvas and cover its
-    /// height exactly. The order is fixed, because a symbolic frame count
+    /// For N frames of any size, joined in order by any steps (full integer
+    /// ranges), `place` either refuses or returns placements that lie
+    /// inside their frames and the canvas and cover its height exactly, and
+    /// overlays that lie inside their frames and the canvas. The order is fixed, because a symbolic frame count
     /// exhausts CBMC's memory; each frame's size is independently symbolic,
     /// so only the out-of-range-id branch goes unchecked.
     ///
     /// `compose` then indexes in bounds: it allocates `width * height`
     /// (checked) and copies row i of a placement to `(y + i) * width + x`,
     /// `w` wide, so with `y + rows <= height` and `x + w <= width` the last
-    /// copy ends at most at `height * width`. That step is argued here, not
+    /// copy ends at most at `height * width`; overlays are copied the same
+    /// way within the same bounds. That step is argued here, not
     /// model-checked: symbolic 64-bit products exhaust CBMC's memory.
     fn place_fits_the_canvas<const N: usize>() {
         let sizes: [(usize, usize); N] = std::array::from_fn(|_| {
@@ -358,11 +435,29 @@ mod proofs {
             (w, h)
         });
         let order: [usize; N] = std::array::from_fn(|i| i);
-        let steps: Vec<(usize, i64)> = (1..N).map(|_| (kani::any(), kani::any())).collect();
-        let header: usize = kani::any();
-        let Ok((width, height, placements)) = place(&sizes, &order, &steps, header) else {
+        let steps: Vec<Step> = (1..N)
+            .map(|_| Step {
+                end: kani::any(),
+                start: kani::any(),
+                dx: kani::any(),
+                cover: kani::any(),
+            })
+            .collect();
+        let Ok((width, height, placements, overlays)) = place(&sizes, &order, &steps) else {
             return;
         };
+        for p in &overlays {
+            let (w, h) = sizes[p.frame];
+            assert!(p.rows.end <= h, "cover outside the frame");
+            assert!(
+                p.x.checked_add(w).is_some_and(|r| r <= width),
+                "cover past the canvas width"
+            );
+            assert!(
+                p.y.checked_add(p.rows.len()).is_some_and(|b| b <= height),
+                "cover past the canvas height"
+            );
+        }
         let mut rows = 0usize;
         for p in &placements {
             let (w, h) = sizes[p.frame];

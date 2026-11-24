@@ -82,6 +82,10 @@ fn pair_with(a: &Body, b: &Body, prefilter: bool) -> Result<Placements> {
         )
 }
 
+/// Fewest matching rows for a placement whose chrome is set aside: the
+/// scan's join floor.
+const CHROME_FLOOR: usize = 12;
+
 #[derive(Default)]
 struct Bucket {
     count_a: usize,
@@ -95,7 +99,7 @@ impl Bucket {
     // caught by the other frame's count. Bucketed only for rows of `a`, so
     // `count_b > 0` means both frames hold the row.
     fn common(&self) -> bool {
-        self.count_b > 0 && (self.count_a > 32 || self.count_b > 32)
+        self.count_a * self.count_b > 32
     }
 }
 
@@ -200,6 +204,51 @@ impl Tables {
     }
 
     // Matching rows and informative rows (the larger side) at a vote slot.
+    /// Informative rows (the larger side) of the overlap at `(ay, by)` once
+    /// the lower frame's top and the upper frame's bottom drop chrome: a
+    /// block of rows with no matching informative row that starts at the
+    /// edge of the frame's body and is no taller than the frame's taller
+    /// fixed bar (a sticky header that changes from shot to shot under a
+    /// fixed bar, a fade above a fixed footer, a status line whose text
+    /// follows the scroll).
+    fn without_chrome(&self, a: &Body, b: &Body, ay: usize, by: usize, overlap: usize) -> usize {
+        let lower_a = by > 0;
+        let (lower, upper) = if lower_a { (a, b) } else { (b, a) };
+        let matches = |j: usize| {
+            let (ka, kb) = (self.a_keys[ay + j], self.b_keys[by + j]);
+            ka.is_some()
+                && ka == kb
+                && !self
+                    .index
+                    .get(&ka.unwrap_or_default())
+                    .is_some_and(Bucket::common)
+        };
+        // Chrome is no taller than the frame's taller fixed bar.
+        let tallest = |f: &Body| {
+            let (header, footer) = f.bars();
+            header.max(footer)
+        };
+        let top = tallest(lower).min(overlap);
+        let lead = (0..top).take_while(|&j| !matches(j)).count();
+        // The upper frame's bottom is the overlap's end only where it ends.
+        let ends = if lower_a {
+            by + overlap == b.height
+        } else {
+            ay + overlap == a.height
+        };
+        let bottom = if ends {
+            tallest(upper).min(overlap - lead)
+        } else {
+            0
+        };
+        let trail = (0..bottom)
+            .take_while(|&k| !matches(overlap - 1 - k))
+            .count();
+        let (from, to) = (lead, overlap - trail);
+        (self.a_ink[ay + to] - self.a_ink[ay + from])
+            .max(self.b_ink[by + to] - self.b_ink[by + from])
+    }
+
     fn at(&self, a: &Body, b: &Body, slot: usize) -> (usize, usize, bool, usize, usize, usize) {
         let (forward, ay, by) = if slot >= b.height {
             (true, slot - b.height, 0)
@@ -213,7 +262,7 @@ impl Tables {
     }
 }
 
-fn powers(width: usize) -> Vec<(u64, u64)> {
+pub(crate) fn powers(width: usize) -> Vec<(u64, u64)> {
     let mut powers = vec![(1u64, 0u64); width + 1];
     for i in 1..=width {
         let (p, o) = powers[i - 1];
@@ -256,9 +305,22 @@ fn scan_offsets(
             if tables.votes[slot] < 3 {
                 continue;
             }
-            let (score, evidence, forward, ay, by, overlap) = tables.at(a, b, slot);
-            if overlap == 0 || score * 5 < evidence * 4 {
+            let (score, mut evidence, forward, ay, by, overlap) = tables.at(a, b, slot);
+            if overlap == 0 {
                 continue;
+            }
+            if score * 5 < evidence * 4 {
+                // Chrome is set aside only for a join that rests on many
+                // rows, so that a few rows matching by chance cannot.
+                if score < CHROME_FLOOR {
+                    continue;
+                }
+                let rest = tables.without_chrome(a, b, ay, by, overlap);
+                // The rows set aside may not outnumber the matching rows.
+                if score * 5 < rest * 4 || evidence - rest >= score {
+                    continue;
+                }
+                evidence = rest;
             }
             // Both frames must contribute content at a scrolling join;
             // otherwise one lies inside the other.
@@ -287,6 +349,10 @@ fn scan_offsets(
     Ok(best)
 }
 
+/// Most chain prefixes the search extends. Past it the best chain is not
+/// known, and `chain` refuses rather than guess.
+const SEARCH_LIMIT: usize = 1 << 20;
+
 struct Search<'a> {
     edges: &'a [Vec<Edge>],
     used: Vec<bool>,
@@ -295,8 +361,36 @@ struct Search<'a> {
     score: usize,
     incoming: Vec<usize>,
     order: Vec<usize>,
+    visits: usize,
 }
 impl Search<'_> {
+    /// Whether the frames not yet placed can still complete the chain:
+    /// each needs a join from the last placed frame or another unplaced
+    /// one, and all but one (the end) need a join to another unplaced one.
+    fn feasible(&self) -> bool {
+        let n = self.used.len();
+        let last = self.path.last().copied();
+        let mut ends = 0;
+        for u in (0..n).filter(|&u| !self.used[u]) {
+            let mut from = last.is_some_and(|l| self.edges[l][u].score > 0);
+            let mut to = false;
+            for v in (0..n).filter(|&v| v != u && !self.used[v]) {
+                from = from || self.edges[v][u].score > 0;
+                to = to || self.edges[u][v].score > 0;
+            }
+            // With nothing placed, one frame (the start) needs no join in.
+            if !from && last.is_some() {
+                return false;
+            }
+            ends += usize::from(!to);
+        }
+        let starts = (0..n)
+            .filter(|&u| !self.used[u])
+            .filter(|&u| !(0..n).any(|v| v != u && !self.used[v] && self.edges[v][u].score > 0))
+            .count();
+        ends <= 1 && (last.is_some() || starts <= 1)
+    }
+
     fn visit(&mut self, score: usize, remaining: usize) {
         if self.path.len() == self.used.len() {
             if self.best.is_empty() || score > self.score {
@@ -306,6 +400,10 @@ impl Search<'_> {
             return;
         }
         if !self.best.is_empty() && score + remaining <= self.score {
+            return;
+        }
+        self.visits += 1;
+        if self.visits > SEARCH_LIMIT || !self.feasible() {
             return;
         }
         for i in 0..self.order.len() {
@@ -333,8 +431,7 @@ impl Search<'_> {
 
 pub(super) fn chain(
     signatures: &[&Signature],
-    header: usize,
-    footer: usize,
+    bars: &[(usize, usize)],
 ) -> Result<(Vec<usize>, Vec<Vec<Edge>>)> {
     let n = signatures.len();
     let mut edges = vec![vec![Edge::default(); n]; n];
@@ -343,7 +440,8 @@ pub(super) fn chain(
     }
     let bodies: Vec<_> = signatures
         .iter()
-        .map(|s| s.body(header..s.height() - footer))
+        .zip(bars)
+        .map(|(s, &(header, footer))| s.body(header..s.height() - footer))
         .collect();
     for a in 0..n {
         for b in a + 1..n {
@@ -384,8 +482,12 @@ pub(super) fn chain(
         score: 0,
         incoming,
         order,
+        visits: 0,
     };
     search.visit(0, bound);
+    if search.visits > SEARCH_LIMIT {
+        search.best.clear();
+    }
     if search.best.is_empty() {
         let (a, b) = (0..n)
             .flat_map(|a| (a + 1..n).map(move |b| (a, b)))
