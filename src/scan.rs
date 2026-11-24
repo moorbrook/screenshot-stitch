@@ -117,17 +117,38 @@ fn joins(e: &Edge) -> bool {
 /// nothing and the usual thresholds apply to the rows that remain.
 fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) -> Result<Edge> {
     let (ht, hb) = (top.height(), below.height());
-    // Both bodies start at `header`, so body and frame rows agree.
-    let keep_footer = matcher::pair(&top.body(header..ht), &below.body(header..hb - footer))?[0];
-    // `below`'s body starts `header` rows earlier than `top`'s.
-    let mut keep_header =
-        matcher::pair(&top.body(header..ht - footer), &below.body(0..hb - footer))?[0];
-    keep_header.dy += header;
-    Ok(if keep_header.score > keep_footer.score {
-        keep_header
-    } else {
-        keep_footer
-    })
+    // Each comparison, and what to add to its offset for frame rows. A cropped placement can look like containment ([2]) while
+    // the frames extend each other, so both slots are judged in frame rows.
+    let tries = [
+        (
+            matcher::pair(&top.body(header..ht), &below.body(header..hb - footer))?,
+            0,
+        ),
+        (
+            matcher::pair(&top.body(header..ht - footer), &below.body(0..hb - footer))?,
+            header,
+        ),
+    ];
+    let mut best = Edge::default();
+    for (placements, shift) in tries {
+        // [0] and [2] place `below` in `top`; [1] and [3] place `top` in
+        // `below`, which a tall cropped bar can turn a real join into.
+        for (slot, e) in placements.into_iter().enumerate() {
+            let (dy, dx) = if slot % 2 == 0 {
+                (i64::try_from(e.dy)?, e.dx)
+            } else {
+                (-i64::try_from(e.dy)?, -e.dx)
+            };
+            let Ok(dy) = usize::try_from(dy + i64::try_from(shift)?) else {
+                continue;
+            };
+            let extends = dy > 0 && dy < ht && dy + hb > ht;
+            if extends && e.score > best.score {
+                best = Edge { dx, dy, ..e };
+            }
+        }
+    }
+    Ok(best)
 }
 
 /// Groups `shots`, which must be sorted by name.
@@ -160,10 +181,10 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
                 [Edge::default(); 4]
             };
             let mut found = found;
-            // Only where the whole frames join and the cut bodies do not.
+            // Only where the cut bodies do not join.
             if (header, footer) != (0, 0) {
                 for (i, (top, bottom)) in [(sa, sb), (sb, sa)].into_iter().enumerate() {
-                    if !joins(&found[i]) && joins(&whole[i]) {
+                    if !joins(&found[i]) {
                         // A retry that does not join keeps the weak match.
                         let retry = uncut_join(top, bottom, header, footer)?;
                         if joins(&retry) {
@@ -532,8 +553,8 @@ fn layout(
         return Ok(Err(Ambiguous {
             shots: involving(&pair),
             reason: format!(
-                "{} joins {} at dy={} dx={} with {} matching rows, as strongly as the joins that place them otherwise",
-                shots[v].name, shots[u].name, e.dy, e.dx, e.score
+                "the join of {} to {} at dy={} dx={} has {} matching rows, as many as the joins that place them otherwise",
+                shots[u].name, shots[v].name, e.dy, e.dx, e.score
             ),
         }));
     }
