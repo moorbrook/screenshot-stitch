@@ -380,12 +380,13 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
                 .collect();
             let possible = |i: usize, j: usize| could_be_near(&rows[i], &rows[j]);
             let near = |i: usize, j: usize| near_duplicate(&rows[i], &rows[j]);
-            near_clusters(
-                &(0..classes.len()).collect::<Vec<_>>(),
-                None,
-                &possible,
-                &near,
-            )
+            let keys = |i: usize| rows[i].blocks.clone();
+            let relations = Relations {
+                keys: &keys,
+                possible: &possible,
+                near: &near,
+            };
+            near_clusters(&(0..classes.len()).collect::<Vec<_>>(), None, &relations)
         };
         for (cluster, center) in found {
             let members: Vec<usize> = cluster
@@ -466,8 +467,8 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
 
 /// Clusters of the classes `ids` (in name order) under the near-duplicate
 /// relation `near`, each with its centre: the first class that matches every
-/// other member. `possible` is a cheap relation that holds wherever `near`
-/// does. `known`, when given, is `near(ids[0], o)` for each later `o`.
+/// other member. `known`, when given, is `near(ids[0], o)` for each later
+/// `o`.
 ///
 /// Near duplicates need not chain (A nearly B, B nearly C, A not nearly C),
 /// so a cluster without a centre is ambiguous. Classes are peeled off in
@@ -475,15 +476,20 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. A mixed remainder is
 /// first tried with the first class linked to the first as its centre, then
-/// split into the components of `possible`, each clustered alone (the first
-/// class's part reusing its comparisons). Only a part that does not split
-/// compares every pair, with storage linear in the classes.
+/// split into classes sharing a key, or failing that into the components of
+/// `possible`, each part clustered alone (the first class's part reusing its
+/// comparisons). Only a part that does not split compares every pair, with
+/// storage linear in the classes.
 fn near_clusters(
     ids: &[usize],
     mut known: Option<Vec<bool>>,
-    possible: &dyn Fn(usize, usize) -> bool,
-    near: &dyn Fn(usize, usize) -> bool,
+    relations: &Relations,
 ) -> Vec<(Vec<usize>, Option<usize>)> {
+    let Relations {
+        keys,
+        possible,
+        near,
+    } = *relations;
     let mut out = Vec::new();
     let mut rest: Vec<usize> = ids.to_vec();
     while let Some((&first, others)) = rest.split_first() {
@@ -511,7 +517,10 @@ fn near_clusters(
                 return out;
             }
         }
-        let parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
+        let mut parts = sharing_a_key(&rest, keys);
+        if parts.len() == 1 {
+            parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
+        }
         if parts.len() > 1 {
             for part in parts {
                 // Parts come in order of their first member, so only the
@@ -519,7 +528,7 @@ fn near_clusters(
                 let row =
                     (part[0] == 0).then(|| part[1..].iter().map(|&i| matched[i - 1]).collect());
                 let part: Vec<usize> = part.iter().map(|&i| rest[i]).collect();
-                out.extend(near_clusters(&part, row, possible, near));
+                out.extend(near_clusters(&part, row, relations));
             }
             return out;
         }
@@ -554,6 +563,44 @@ fn near_clusters(
     out
 }
 
+/// The relations [`near_clusters`] works with, on class indices. Each is
+/// implied by the next: two classes that are `near` are `possible`, and two
+/// that are `possible` share one of their `keys`.
+#[derive(Clone, Copy)]
+struct Relations<'r> {
+    keys: &'r dyn Fn(usize) -> Vec<u64>,
+    possible: &'r dyn Fn(usize, usize) -> bool,
+    near: &'r dyn Fn(usize, usize) -> bool,
+}
+
+/// Positions in `ids` grouped by shared keys: components of "shares a key",
+/// in the order [`union_find`] gives, found with one pass over the keys.
+fn sharing_a_key(ids: &[usize], keys: &dyn Fn(usize) -> Vec<u64>) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..ids.len()).collect();
+    let mut holder: FxHashMap<u64, usize> = FxHashMap::default();
+    for (i, &id) in ids.iter().enumerate() {
+        for key in keys(id) {
+            let other = *holder.entry(key).or_insert(i);
+            let (a, b) = (root(&mut parent, i), root(&mut parent, other));
+            parent[a.max(b)] = a.min(b);
+        }
+    }
+    groups(&mut parent)
+}
+
+/// The trees of a union-find forest whose roots are their smallest members:
+/// each tree in order, the trees by their root.
+fn groups(parent: &mut [usize]) -> Vec<Vec<usize>> {
+    let n = parent.len();
+    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let r = root(parent, i);
+        parts[r].push(i);
+    }
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
 /// Components of `0..n` under `linked`, which is asked once for each pair
 /// `i < j`; each component in order, the components by their first member.
 fn union_find(n: usize, mut linked: impl FnMut(usize, usize) -> bool) -> Vec<Vec<usize>> {
@@ -566,21 +613,19 @@ fn union_find(n: usize, mut linked: impl FnMut(usize, usize) -> bool) -> Vec<Vec
             }
         }
     }
-    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for i in 0..n {
-        let r = root(&mut parent, i);
-        parts[r].push(i);
-    }
-    parts.retain(|p| !p.is_empty());
-    parts
+    groups(&mut parent)
 }
 
 /// A shot's rows as near-duplicate matching sees them: which rows are
 /// telling, that is neither equal to a neighbour, repeated more than 32
-/// times, nor one colour.
+/// times, nor one colour; and keys for `limit + 1` disjoint blocks of rows,
+/// where `limit` is the most unequal rows [`near_rule`] allows. A near pair
+/// has at most `limit` rows whose hashes differ, which leave some block
+/// whole, so near shots always share a key.
 struct NearRows<'a> {
     sig: &'a Signature,
     telling: Vec<bool>,
+    blocks: Vec<u64>,
 }
 
 impl<'a> NearRows<'a> {
@@ -598,7 +643,22 @@ impl<'a> NearRows<'a> {
                 !stationary && counts[&row] <= 32 && !sig.uniform_prefix(y, width)
             })
             .collect();
-        Self { sig, telling }
+        let count = height * (100 - NEAR_PERCENT) / 100 + 1;
+        let blocks = (0..count)
+            .map(|b| {
+                let mut hasher = rustc_hash::FxHasher::default();
+                b.hash(&mut hasher);
+                for y in b * height / count..(b + 1) * height / count {
+                    sig.prefix(y, width).hash(&mut hasher);
+                }
+                hasher.finish()
+            })
+            .collect();
+        Self {
+            sig,
+            telling,
+            blocks,
+        }
     }
 }
 
@@ -950,7 +1010,8 @@ pub fn load(dir: &std::path::Path) -> Result<Folder> {
 
 #[cfg(test)]
 mod tests {
-    use super::near_clusters;
+    use super::{NEAR_PERCENT, NearRows, Relations, near_clusters, near_duplicate};
+    use crate::{Frame, Signature};
 
     /// Components of `near` over `0..n`, each with its first member linked
     /// to every other, straight from the definition.
@@ -1009,15 +1070,63 @@ mod tests {
                 let possibles: [&dyn Fn(usize, usize) -> bool; 3] =
                     [&near, &|_, _| true, &superset];
                 let ids: Vec<usize> = (0..n).collect();
+                // One key per edge of `near`, and one key for all.
+                let edges = |c: usize| {
+                    let linked = |&(i, j): &(usize, usize)| (i == c || j == c) && near(i, j);
+                    (0u64..)
+                        .zip(&pairs)
+                        .filter(|(_, p)| linked(p))
+                        .map(|(k, _)| k)
+                        .collect()
+                };
+                let shared = |_: usize| vec![0];
+                let keyings: [&dyn Fn(usize) -> Vec<u64>; 2] = [&edges, &shared];
                 for possible in possibles {
-                    for known in [false, true] {
-                        let row = known.then(|| (1..n).map(|o| near(0, o)).collect());
-                        let mut got = near_clusters(&ids, row, possible, &near);
-                        got.sort();
-                        assert_eq!(got, expected, "n={n} relation={bits:#b} known={known}");
+                    for keys in keyings {
+                        for known in [false, true] {
+                            let row = known.then(|| (1..n).map(|o| near(0, o)).collect());
+                            let relations = Relations {
+                                keys,
+                                possible,
+                                near: &near,
+                            };
+                            let mut got = near_clusters(&ids, row, &relations);
+                            got.sort();
+                            assert_eq!(got, expected, "n={n} relation={bits:#b} known={known}");
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// Two shots that differ in exactly as many rows as the near rule
+    /// allows, spread one to a block if there were one block fewer, are
+    /// near duplicates and share a block key.
+    #[test]
+    fn near_shots_at_the_limit_share_a_block() -> anyhow::Result<()> {
+        let (width, height) = (16, 100);
+        let pixel = |x: usize, y: usize, salt: usize| {
+            let v = u8::try_from((x * 31 + y * 17 + salt * 101) % 251).unwrap_or(0);
+            [v, v.wrapping_mul(3), v.wrapping_add(7), 255]
+        };
+        let limit = height * (100 - NEAR_PERCENT) / 100;
+        let differs = |y: usize| y.is_multiple_of(height / limit);
+        let frame = |changed: bool| {
+            let pixels = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .map(|(x, y)| pixel(x, y, usize::from(changed && differs(y))))
+                .collect();
+            Frame::new(width, pixels)
+        };
+        let (a, b) = (
+            Signature::new(&frame(false)?)?,
+            Signature::new(&frame(true)?)?,
+        );
+        let (ra, rb) = (NearRows::new(&a), NearRows::new(&b));
+        assert_eq!((0..height).filter(|&y| differs(y)).count(), limit);
+        assert!(near_duplicate(&ra, &rb));
+        assert!(ra.blocks.iter().any(|k| rb.blocks.contains(k)));
+        Ok(())
     }
 }
