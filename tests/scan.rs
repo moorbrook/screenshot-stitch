@@ -534,6 +534,29 @@ fn part_mode_writes_both_sides_of_a_break_pixel_for_pixel() -> Result<()> {
     }
     starts.sort_unstable();
     assert_eq!(starts, [0, 260], "missing a side of the break");
+    let scanned = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .arg("scan")
+        .arg(dir.path())
+        .arg("--stitch")
+        .arg(dir.path().join("scan-parts"))
+        .arg("--json")
+        .output()?;
+    assert!(
+        scanned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scanned.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&scanned.stdout)?;
+    assert_eq!(
+        report["groups"].as_array().map(Vec::len),
+        Some(2),
+        "scan must write both runs"
+    );
+    assert_eq!(
+        report["unjoinable"],
+        serde_json::json!([]),
+        "an isolated shot is not a failed group"
+    );
     Ok(())
 }
 
