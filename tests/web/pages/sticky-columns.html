@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<!-- Shop results: a large page header scrolls away; a sticky filter column
+     starts below it and sticks once the header is gone; a sticky order
+     summary on the right sticks from the top. Both columns are data-fixed
+     "side" while stuck. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Results</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: #1f2328; background: #f6f7f9; }
+.page { display: grid; grid-template-columns: 230px minmax(0, 1fr) 290px; column-gap: 24px; padding: 16px 24px 0; }
+.masthead { grid-column: 1 / 3; grid-row: 1; padding: 8px 0 24px; }
+.brand { display: flex; align-items: center; gap: 14px; font: 700 26px system-ui, sans-serif; }
+.logo { width: 44px; height: 44px; border-radius: 12px; }
+.search { margin: 18px 0 14px; height: 44px; border: 2px solid #c9ced6; border-radius: 22px; background: #fff; padding: 10px 18px; color: #6b7280; }
+.cats { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 14px; color: #374151; }
+.crumb { margin-top: 18px; font-size: 13px; color: #6b7280; }
+h1 { margin: 6px 0 0; font-size: 24px; }
+.filters { grid-column: 1; grid-row: 2; position: sticky; top: 12px; align-self: start; background: #fff; border: 1px solid #e1e4e8; border-radius: 10px; padding: 14px 16px; font-size: 14px; }
+.filters h3 { margin: 10px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #57606a; }
+.filters label { display: block; margin: 3px 0; }
+.box { display: inline-block; width: 13px; height: 13px; border: 1.5px solid #8c959f; border-radius: 3px; margin-right: 7px; vertical-align: -2px; }
+.box.on { background: #2f6feb; border-color: #2f6feb; }
+.summary { grid-column: 3; grid-row: 1 / 3; position: sticky; top: 12px; align-self: start; background: #fff; border: 1px solid #e1e4e8; border-radius: 10px; padding: 16px; font-size: 14px; }
+.summary h2 { margin: 0 0 10px; font-size: 17px; }
+.line { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dashed #e1e4e8; }
+.total { display: flex; justify-content: space-between; margin-top: 10px; font: 700 18px system-ui, sans-serif; }
+.cta { margin-top: 14px; height: 42px; border-radius: 8px; background: #1a7f37; color: #fff; text-align: center; line-height: 42px; font-weight: 600; }
+.note { margin-top: 10px; font-size: 12px; color: #6b7280; }
+main { grid-column: 2; grid-row: 2; }
+.item { display: flex; gap: 16px; background: #fff; border: 1px solid #e1e4e8; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.pic { flex: none; width: 128px; height: 128px; border-radius: 8px; }
+.item h4 { margin: 0 0 4px; font-size: 16px; }
+.item h4 a { color: #0b57d0; text-decoration: none; }
+.item h4 a:hover { text-decoration: underline; }
+.item p { margin: 4px 0; color: #444c56; }
+.price { font: 700 18px system-ui, sans-serif; }
+.stars { color: #bf8700; letter-spacing: 1px; }
+footer { grid-column: 1 / -1; margin-top: 30px; padding: 30px 0 40px; border-top: 1px solid #d0d7de; color: #57606a; font-size: 13px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+</style></head><body>
+<div class="page">
+  <header class="masthead">
+    <div class="brand"><div class="logo" id="logo"></div><span id="shop"></span></div>
+    <div class="search" id="search"></div>
+    <div class="cats" id="cats"></div>
+    <div class="crumb" id="crumb"></div>
+    <h1 id="title"></h1>
+  </header>
+  <aside class="filters" id="filters"></aside>
+  <aside class="summary" id="summary"></aside>
+  <main id="list"></main>
+  <footer id="foot"></footer>
+</div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+// Marks a sticky element data-fixed=<kind> while it is stuck to the window.
+function markStuck(el, kind) {
+  const top = parseFloat(getComputedStyle(el).top) || 0;
+  const natural = el.getBoundingClientRect().top + scrollY;
+  const update = () => {
+    const stuck = natural - scrollY < top - 0.5 && Math.abs(el.getBoundingClientRect().top - top) < 1;
+    if (stuck) el.dataset.fixed = kind; else delete el.dataset.fixed;
+  };
+  addEventListener("scroll", update, { passive: true });
+  update();
+}
+
+const $ = (id) => document.getElementById(id);
+const hue = int(0, 359);
+$("logo").style.background = `linear-gradient(135deg, hsl(${hue} 70% 45%), hsl(${(hue + 60) % 360} 70% 60%))`;
+$("shop").textContent = cap(coin()) + " Supply";
+$("search").textContent = "Search " + words(2, 3) + "…";
+$("cats").innerHTML = Array.from({ length: 9 }, () => `<span>${cap(coin())}</span>`).join("");
+const topic = cap(words(1, 2));
+$("crumb").textContent = `Home › ${cap(coin())} › ${topic}`;
+$("title").textContent = `${int(120, 980)} results for “${topic.toLowerCase()}”`;
+
+let f = "";
+for (const group of ["Brand", "Material", "Price", "Rating"]) {
+  f += `<h3>${group}</h3>`;
+  for (let i = int(3, 4); i > 0; i--) f += `<label><span class="box${rand() < 0.3 ? " on" : ""}"></span>${cap(coin())} (${int(2, 140)})</label>`;
+}
+$("filters").innerHTML = f;
+
+let s = `<h2>Your order</h2>`, sum = 0;
+for (let i = int(3, 5); i > 0; i--) {
+  const p = int(400, 9000) / 100; sum += p;
+  s += `<div class="line"><span>${cap(coin())} ${words(1, 1)}</span><span>$${p.toFixed(2)}</span></div>`;
+}
+s += `<div class="line"><span>Shipping</span><span>$${(int(0, 900) / 100).toFixed(2)}</span></div>`;
+s += `<div class="total"><span>Total</span><span>$${sum.toFixed(2)}</span></div><div class="cta">Check out</div>`;
+s += `<div class="note">${sentence(10, 18)}</div><div class="note">${sentence(8, 14)}</div>`;
+$("summary").innerHTML = s;
+
+let l = "";
+for (let i = int(34, 44); i > 0; i--) {
+  const h = int(0, 359);
+  const pic = `background: radial-gradient(circle at ${int(20, 80)}% ${int(20, 80)}%, hsl(${h} 60% 80%) 0 ${int(14, 30)}px, transparent ${int(31, 40)}px), linear-gradient(${int(0, 180)}deg, hsl(${h} 45% 55%), hsl(${(h + int(30, 90)) % 360} 50% 35%))`;
+  l += `<div class="item"><div class="pic" style="${pic}"></div><div><h4><a href="#">${cap(coin())} ${words(2, 5)}</a></h4>` +
+    `<div><span class="stars">${"★".repeat(int(2, 5)).padEnd(5, "☆")}</span> ${int(3, 2400)} reviews</div>` +
+    `<p>${sentence(12, 26)}</p><div class="price">$${(int(500, 30000) / 100).toFixed(2)}</div></div></div>`;
+}
+$("list").innerHTML = l;
+$("foot").innerHTML = Array.from({ length: 4 }, () => `<div><b>${cap(coin())}</b><br>${Array.from({ length: 4 }, () => cap(words(1, 2))).join("<br>")}</div>`).join("");
+
+markStuck($("filters"), "side");
+markStuck($("summary"), "side");
+</script></body></html>

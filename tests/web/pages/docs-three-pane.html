@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<!-- Docs site: a sticky top bar (data-fixed "header" once stuck), a sticky
+     left nav and a sticky right "On this page" column whose active heading
+     follows the scroll (both data-fixed "side" once stuck).
+     docs-three-pane-b.html is this file with VARIANT = 1: another page of the
+     same site, with the same chrome. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Docs</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.6 system-ui, sans-serif; color: #1c1e21; background: #fff; }
+#bar { position: sticky; top: 0; z-index: 5; height: 58px; display: flex; align-items: center; gap: 22px; padding: 0 24px; background: #fff; border-bottom: 1px solid #dadde1; font-size: 15px; }
+#bar .logo { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+#bar .mark { width: 28px; height: 28px; border-radius: 50%; }
+#bar .links { display: flex; gap: 18px; color: #444950; }
+#bar .find { margin-left: auto; width: 240px; height: 36px; border-radius: 18px; background: #ebedf0; color: #606770; padding: 7px 16px; font-size: 14px; }
+.wrap { display: grid; grid-template-columns: 260px minmax(0, 1fr) 240px; }
+#nav { position: sticky; top: 58px; align-self: start; max-height: 520px; overflow: hidden; padding: 16px 8px 16px 16px; border-right: 1px solid #dadde1; font-size: 14px; }
+#nav .cat { margin: 12px 0 4px 8px; font-weight: 700; color: #1c1e21; }
+#nav a { display: block; padding: 4px 10px; margin: 1px 0; border-radius: 6px; color: #444950; text-decoration: none; }
+#nav a.on { background: #ebf2ff; color: #2e5fd8; font-weight: 600; }
+article { padding: 28px 44px 60px; min-width: 0; }
+.crumbs { font-size: 13px; color: #606770; margin-bottom: 8px; }
+h1 { font-size: 34px; margin: 0 0 14px; line-height: 1.2; }
+h2 { font-size: 25px; margin: 38px 0 10px; padding-top: 4px; }
+h3 { font-size: 19px; margin: 26px 0 8px; }
+p code, li code { font: 14px ui-monospace, monospace; background: #f1f3f5; border: 1px solid #e3e6ea; border-radius: 4px; padding: 0 4px; }
+pre { background: #282c34; color: #e6e6e6; border-radius: 8px; padding: 14px 16px; font: 14px/1.5 ui-monospace, monospace; overflow: hidden; }
+pre .c { color: #7f848e; } pre .k { color: #c678dd; } pre .s { color: #98c379; } pre .f { color: #61afef; }
+.call { border-left: 5px solid; border-radius: 6px; padding: 10px 16px; margin: 16px 0; }
+.call b { display: block; text-transform: uppercase; font-size: 13px; letter-spacing: .04em; }
+.tip { background: #e6f6e6; border-color: #009400; } .warn { background: #fff8e6; border-color: #e6a700; } .info { background: #eef9fd; border-color: #4cb3d4; }
+table { border-collapse: collapse; margin: 14px 0; font-size: 15px; }
+th, td { border: 1px solid #dadde1; padding: 7px 12px; text-align: left; }
+tr:nth-child(even) td { background: #f5f6f7; }
+.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 40px; }
+.pager div { border: 1px solid #dadde1; border-radius: 8px; padding: 12px 16px; }
+.pager small { color: #606770; display: block; }
+#toc { position: sticky; top: 58px; align-self: start; padding: 20px 16px; font-size: 13px; }
+#toc .t { font-weight: 700; margin-bottom: 6px; color: #1c1e21; }
+#toc a { display: block; padding: 2px 0; color: #606770; text-decoration: none; border-left: 2px solid #dadde1; padding-left: 10px; }
+#toc a.sub { padding-left: 22px; }
+#toc a.on { color: #2e5fd8; border-left-color: #2e5fd8; font-weight: 600; }
+#toc .edit { margin-top: 14px; color: #2e5fd8; }
+.foot { background: #303846; color: #ebedf0; padding: 40px 60px; display: grid; grid-template-columns: repeat(3, 1fr); font-size: 14px; }
+</style></head><body>
+<div id="bar"><div class="logo"><div class="mark" id="mark"></div><span id="site"></span></div><div class="links" id="links"></div><div class="find">Search docs   ⌘K</div></div>
+<div class="wrap"><nav id="nav"></nav><article id="doc"></article><aside id="toc"></aside></div>
+<div class="foot" id="foot"></div>
+<script>
+const VARIANT = 0;
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+// Marks a sticky element data-fixed=<kind> while it is stuck to the window.
+function markStuck(el, kind) {
+  const top = parseFloat(getComputedStyle(el).top) || 0;
+  const natural = el.getBoundingClientRect().top + scrollY;
+  const update = () => {
+    const stuck = natural - scrollY < top - 0.5 && Math.abs(el.getBoundingClientRect().top - top) < 1;
+    if (stuck) el.dataset.fixed = kind; else delete el.dataset.fixed;
+  };
+  addEventListener("scroll", update, { passive: true });
+  update();
+}
+const $ = (id) => document.getElementById(id);
+
+// Chrome: the same for both variants.
+const site = cap(coin());
+$("site").textContent = site + " Docs";
+$("mark").style.background = `conic-gradient(hsl(${int(0, 359)} 70% 50%), hsl(${int(0, 359)} 70% 60%), hsl(${int(0, 359)} 70% 50%))`;
+$("links").innerHTML = ["Guides", "API", "Examples", "Blog", "Community"].map((t) => `<span>${t}</span>`).join("");
+const pages = [];
+let nav = "";
+for (let c = 0; c < 5; c++) {
+  nav += `<div class="cat">${cap(words(1, 2))}</div>`;
+  for (let i = int(3, 5); i > 0; i--) { const t = cap(words(1, 3)); pages.push(t); nav += `<a href="#">${t}</a>`; }
+}
+$("nav").innerHTML = nav;
+$("foot").innerHTML = Array.from({ length: 3 }, () => `<div><b>${cap(coin())}</b><br>${Array.from({ length: 4 }, () => cap(words(1, 2))).join("<br>")}</div>`).join("");
+const active = (VARIANT * 7 + 2) % pages.length;
+$("nav").querySelectorAll("a")[active].classList.add("on");
+
+// The page itself: its own stream, so the variants share only the chrome.
+rand = rng(SEED * 2 + VARIANT + 1000);
+let doc = `<div class="crumbs">${site} › ${cap(words(1, 2))} › ${pages[active]}</div><h1>${pages[active]}</h1><p>${para(3, 5)}</p>`;
+const toc = [];
+for (let h = 0; h < int(6, 8); h++) {
+  const t = cap(words(2, 4));
+  toc.push([`h${h}`, t, false]);
+  doc += `<h2 id="h${h}">${t}</h2><p>${para(2, 5)}</p>`;
+  for (let k = int(1, 3); k > 0; k--) {
+    const r = rand();
+    if (r < 0.35) {
+      const v = coin();
+      doc += `<pre><span class="c">// ${words(3, 7)}</span>\n<span class="k">import</span> { ${coin()} } <span class="k">from</span> <span class="s">"${site.toLowerCase()}/${coin()}"</span>;\n\n<span class="k">const</span> ${v} = <span class="f">${coin()}</span>({\n  ${coin()}: <span class="s">"${words(1, 2)}"</span>,\n  ${coin()}: ${int(1, 500)},\n});\n<span class="k">await</span> ${v}.<span class="f">${coin()}</span>();</pre>`;
+    } else if (r < 0.55) {
+      const kind = pick(["tip", "warn", "info"]);
+      doc += `<div class="call ${kind}"><b>${kind === "warn" ? "Caution" : kind}</b>${para(1, 2)}</div>`;
+    } else if (r < 0.7) {
+      doc += `<table><tr><th>Option</th><th>Default</th><th>Meaning</th></tr>${Array.from({ length: int(3, 6) }, () => `<tr><td><code>${coin()}</code></td><td>${pick(["true", "false", "null", String(int(1, 99))])}</td><td>${sentence(5, 11)}</td></tr>`).join("")}</table>`;
+    } else {
+      const t = cap(words(2, 3));
+      toc.push([`h${h}-${k}`, t, true]);
+      doc += `<h3 id="h${h}-${k}">${t}</h3><p>${para(2, 4)}</p><ul>${Array.from({ length: int(2, 4) }, () => `<li>${sentence(5, 12)}</li>`).join("")}</ul>`;
+    }
+  }
+}
+doc += `<div class="pager"><div><small>Previous</small>${pages[(active + pages.length - 1) % pages.length]}</div><div style="text-align:right"><small>Next</small>${pages[(active + 1) % pages.length]}</div></div>`;
+$("doc").innerHTML = doc;
+$("toc").innerHTML = `<div class="t">On this page</div>` + toc.map(([id, t, sub]) => `<a href="#${id}" class="${sub ? "sub" : ""}">${t}</a>`).join("") + `<div class="edit">Edit this page</div>`;
+
+const heads = toc.map(([id]) => $(id));
+const tocLinks = [...$("toc").querySelectorAll("a")];
+function spy() {
+  let at = 0;
+  heads.forEach((h, i) => { if (h.getBoundingClientRect().top <= 100) at = i; });
+  tocLinks.forEach((a, i) => a.classList.toggle("on", i === at));
+}
+addEventListener("scroll", spy, { passive: true });
+spy();
+markStuck($("bar"), "header");
+markStuck($("nav"), "side");
+markStuck($("toc"), "side");
+</script></body></html>
