@@ -158,9 +158,15 @@ fn check_output(
     inputs: &[Option<Identity>],
     force: bool,
 ) -> Result<()> {
-    if std::fs::symlink_metadata(output).is_err() {
+    let Ok(entry) = std::fs::symlink_metadata(output) else {
         return Ok(());
-    }
+    };
+    // --force replaces a file or a symlink, never a pipe, device or folder.
+    ensure!(
+        entry.is_file() || entry.is_symlink(),
+        "{} is not a regular file; not replacing it",
+        output.display()
+    );
     let target = identity(output);
     if let Some((shot, _)) = shots
         .iter()
