@@ -88,9 +88,17 @@ fuzz_target!(|data: &[u8]| {
             (names, scan(&shots).expect("scan"))
         })
         .collect();
+    // Identical frames stand for one another: either copy may be kept, so
+    // the comparison names each by its first identical frame.
+    let same = |f: &screenshot_stitch::Frame, g: &screenshot_stitch::Frame| {
+        f.width() == g.width() && f.height() == g.height() && (0..f.height()).all(|y| f.row(y) == g.row(y))
+    };
+    let class: Vec<usize> =
+        (0..n).map(|i| (0..n).find(|&j| same(&frames[j], &frames[i])).unwrap_or(i)).collect();
     let mut seen = Vec::new();
     for (names, report) in &reports {
         let index = |name: &str| names.iter().position(|n| n == name).expect("known name");
+        let canon = |name: &str| class[index(name)];
         // No shot in two lists.
         let mut listed: Vec<usize> = report.groups.iter().flat_map(|g| g.shots.iter().map(|s| index(s))).collect();
         listed.extend(report.ambiguous.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
@@ -100,16 +108,16 @@ fuzz_target!(|data: &[u8]| {
         let mut unique = listed.clone();
         unique.sort();
         unique.dedup();
-        assert_eq!(unique.len(), listed.len(), "a shot is in two lists: {}", canonical(report, &index));
+        assert_eq!(unique.len(), listed.len(), "a shot is in two lists: {}", canonical(report, &canon));
         // Kept duplicates appear in groups or other lists already; with
         // them, every shot is accounted for unless scan may omit one.
         if omit.is_none() {
             unique.extend(report.duplicates.iter().map(|d| index(&d.kept)));
             unique.sort();
             unique.dedup();
-            assert_eq!(unique.len(), n, "a shot is in no list: {c:?}\n{}", canonical(report, &index));
+            assert_eq!(unique.len(), n, "a shot is in no list: {c:?}\n{}", canonical(report, &canon));
         }
-        seen.push(canonical(report, &index));
+        seen.push(canonical(report, &canon));
     }
     assert_eq!(seen[0], seen[1], "renaming changed the report");
 });
