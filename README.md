@@ -59,6 +59,12 @@ The usual causes are:
 
 Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows. Include some distinctive content in the overlap, such as a line that appears only once, to settle it.
 
+Size limits keep a hostile or broken file from exhausting memory:
+
+- An input over 2^28 pixels (16384 x 16384) is refused before any pixel memory is allocated. Its header says how big it is, so a tiny file declaring a huge image is refused too.
+- The output canvas may be at most four times the pixels of the shots placed on it. Shots shifted sideways in a long staircase can otherwise make a canvas that is mostly background.
+- Only regular files are read; a pipe or device named as a shot is refused.
+
 ## Scanning a folder
 
 ```sh
@@ -75,7 +81,7 @@ stitch scan ~/Desktop --stitch ~/joined  # also write one PNG per group
 - **Ambiguous shots:** a shot with two different continuations, or a group in which two neighbouring shots disagree where they overlap. These are not joined.
 - **Unjoinable groups:** shots that join pairwise but whose stitch plan fails, places a shot somewhere other than the pairwise joins do, or joins two shots on fewer than 12 rows. These are not joined.
 - **Weak matches and possible containments:** too little evidence to act on, or a shot that matches inside another but extends past its sides. They are listed so you can check them. Past ten weak matches the text report gives only their count; `--json` lists each one.
-- **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read.
+- **Skipped files:** a count of non-PNG files, and the names of PNGs that could not be read, with the reason (including images over the size limit). The other shots are still grouped.
 
 Example:
 

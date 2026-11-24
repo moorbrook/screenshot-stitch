@@ -1,4 +1,6 @@
 use anyhow::Result;
+
+mod common;
 use screenshot_stitch::{Frame, Pixel, compose, plan, png_io};
 use std::{
     path::{Path, PathBuf},
@@ -760,6 +762,80 @@ fn ready_runs_after_the_write_and_can_refuse() -> Result<()> {
         names(dir.path())?,
         Vec::<String>::new(),
         "a refused publish left a file"
+    );
+    Ok(())
+}
+
+#[test]
+fn oversized_header_is_refused_before_allocation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let tall = dir.path().join("tall.png");
+    std::fs::write(&tall, common::header_only_png(16384, 2_147_483_647))?;
+    let err = png_io::read(&tall).map_or_else(|e| e.to_string(), |_| "read".into());
+    assert!(
+        err.contains("16384x2147483647") && err.contains("limit"),
+        "oversized image not refused by size: {err}"
+    );
+    let out = dir.path().join("out.png");
+    let result = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .arg("-o")
+        .arg(&out)
+        .arg(fixture("top.png"))
+        .arg(&tall)
+        .output()?;
+    let msg = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "stitch did not refuse cleanly: {msg}"
+    );
+    assert!(
+        msg.contains("tall.png"),
+        "refusal must name the file: {msg}"
+    );
+    assert!(!out.exists(), "refusal wrote output");
+    Ok(())
+}
+
+#[test]
+fn canvas_is_capped_at_four_times_the_input_pixels() -> Result<()> {
+    let frames = [
+        lines(&[1, 0, 2, 0, 3, 0, 4, 0])?,
+        lines(&[2, 0, 3, 0, 4, 0, 8, 0])?,
+    ];
+    let mut layout = plan(&frames)?;
+    assert_eq!((layout.width, layout.height), (4, 10), "plan");
+    // 64 input pixels: 256 canvas pixels are allowed, 257 are not.
+    layout.height = 64;
+    assert_eq!(compose(&frames, &layout)?.height(), 64, "canvas at the cap");
+    layout.width = 5;
+    layout.height = 52;
+    let err = compose(&frames, &layout).map_or_else(|e| e.to_string(), |_| "composed".into());
+    assert!(
+        err.contains("5x52") && err.contains("4 times"),
+        "canvas over the cap accepted: {err}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fifo = dir.path().join("pipe.png");
+    let made = Command::new("mkfifo").arg(&fifo).status()?;
+    assert!(made.success(), "mkfifo failed");
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(png_io::read(&path).map(|_| ()).map_err(|e| e.to_string()));
+    });
+    let read = receive.recv_timeout(std::time::Duration::from_secs(5));
+    let err = read.map_err(|_| anyhow::anyhow!("reading a FIFO blocked"))?;
+    assert!(
+        err.as_ref()
+            .is_err_and(|e| e.contains("not a regular file")),
+        "FIFO read as an image: {err:?}"
     );
     Ok(())
 }

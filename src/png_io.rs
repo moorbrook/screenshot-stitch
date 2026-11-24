@@ -19,10 +19,26 @@ pub struct Metadata {
     pub dimensions: Option<PixelDimensions>,
 }
 
+/// The largest image read, in pixels: 16384 x 16384, 1 GiB of RGBA.
+pub const MAX_PIXELS: usize = 1 << 28;
+
+// Opens without blocking, so a FIFO swapped in for a file after a directory
+// listing cannot hang a scan, then checks the opened file itself.
+fn open(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    ensure!(file.metadata()?.is_file(), "not a regular file");
+    Ok(file)
+}
+
 /// # Errors
-/// Reports unreadable files, corrupt PNG data and unsupported image formats.
+/// Reports unreadable files, files that are not regular files, corrupt PNG
+/// data, unsupported image formats and images over [`MAX_PIXELS`].
 pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
-    let mut decoder = Decoder::new(BufReader::new(File::open(path)?));
+    let mut decoder = Decoder::new(BufReader::new(open(path)?));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info()?;
     let info = reader.info();
@@ -40,8 +56,17 @@ pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
     let width = usize::try_from(info.width)?;
     let count = width
         .checked_mul(usize::try_from(info.height)?)
-        .ok_or_else(|| anyhow::anyhow!("image too large"))?;
-    let mut pixels = vec![[0u8; 4]; count];
+        .filter(|&count| count <= MAX_PIXELS)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "image is {}x{}, over the limit of {MAX_PIXELS} pixels",
+                info.width,
+                info.height
+            )
+        })?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(count)?;
+    pixels.resize(count, [0u8; 4]);
     let output = reader.next_frame(bytemuck::cast_slice_mut(&mut pixels))?;
     if output.color_type == ColorType::Rgb {
         let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut pixels);

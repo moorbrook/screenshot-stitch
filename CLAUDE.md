@@ -10,6 +10,7 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 - A fixed header or footer repeated in every shot (status bar, prompt line) appears once: the header from the first image, the footer from the last.
 - Evidence for an overlap counts only rows that are not a single colour, because blank rows match anything.
 - Inputs that do not overlap are refused with a message naming the pair; nothing is written.
+- Untrusted sizes are checked before allocating: an image over `png_io::MAX_PIXELS` (2^28) is refused from its header, pixel, signature and canvas buffers are reserved fallibly, and the canvas is at most four times the pixels placed on it. Files are opened non-blocking and must be regular files.
 
 ## Matching rules
 

@@ -568,7 +568,7 @@ pub fn load(dir: &std::path::Path) -> Result<Folder> {
             let name = path
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let signature = crate::png_io::read(path).map(|(frame, _)| Signature::new(&frame));
+            let signature = crate::png_io::read(path).and_then(|(frame, _)| Signature::new(&frame));
             (path, name, signature)
         })
         .collect();
