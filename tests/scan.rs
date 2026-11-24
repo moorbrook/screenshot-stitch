@@ -533,23 +533,69 @@ fn under_every_naming(
         .collect()
 }
 
+// Shots at page rows 0, 50 and 110 of a page whose rows 0-119 repeat every
+// 50 rows: the first two share a 70-row apparent header, taller than their
+// 50-row step. Every shot is still reported, the same under every naming.
+#[test]
+fn a_repeat_taller_than_the_step_drops_no_shot() -> Result<()> {
+    let mut page = noise(&mut Rng(81), 400, 210);
+    for y in 50..120 {
+        page[y] = page[y - 50].clone();
+    }
+    let crops: Vec<_> = [0, 50, 110]
+        .iter()
+        .map(|&y| crop(&page, 0, 400, y, 100))
+        .collect();
+    let names = ["a.png", "b.png", "c.png"];
+    let mut outcomes = Vec::new();
+    for (order, report) in under_every_naming(&crops, &names)? {
+        assert_eq!(
+            listed(&report),
+            names,
+            "{order:?}: each shot in exactly one list"
+        );
+        outcomes.push(report.groups.is_empty());
+    }
+    assert!(
+        outcomes.iter().all(|o| *o == outcomes[0]),
+        "outcome depends on names"
+    );
+    Ok(())
+}
+
 // A noise page whose rows 120-159 repeat rows 60-99, cut into 100-row shots
 // at page rows 0, 60 and 120, and a fourth at 180 that joins only the third
 // (kata 74p2). Each neighbouring pair of the first three holds the repeat
 // at the same screen rows, where it looks like a fixed bar.
 #[test]
 fn repeated_passage_is_reported_the_same_under_every_naming() -> Result<()> {
-    let mut page = noise(&mut Rng(74), 400, 280);
+    let mut rng = Rng(74);
+    let mut page = noise(&mut rng, 400, 280);
     for y in 120..160 {
         page[y] = page[y - 60].clone();
     }
-    let crops: Vec<_> = [0, 60, 120, 180]
-        .iter()
-        .map(|&y| crop(&page, 0, 400, y, 100))
-        .collect();
+    // Then again with a real 30-row header on every shot.
+    let header = noise(&mut rng, 400, 30);
+    for bar in [0, 30] {
+        let crops: Vec<Vec<Vec<Pixel>>> = [0, 60, 120, 180]
+            .iter()
+            .map(|&y| {
+                header[..bar]
+                    .iter()
+                    .cloned()
+                    .chain(crop(&page, 0, 400, y, 100))
+                    .collect()
+            })
+            .collect();
+        repeated_passage_under_every_naming(&crops, 280 + bar)?;
+    }
+    Ok(())
+}
+
+fn repeated_passage_under_every_naming(crops: &[Vec<Vec<Pixel>>], height: usize) -> Result<()> {
     let names = ["a.png", "b.png", "c.png", "d.png"];
     let mut outcomes = Vec::new();
-    for (order, report) in under_every_naming(&crops, &names)? {
+    for (order, report) in under_every_naming(crops, &names)? {
         assert_eq!(
             listed(&report),
             names,
@@ -563,7 +609,7 @@ fn repeated_passage_is_reported_the_same_under_every_naming() -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
             assert_eq!(
                 compose(&frames, &plan(&frames)?)?.height(),
-                280,
+                height,
                 "{order:?}: the group stitches to the page"
             );
             "group"
