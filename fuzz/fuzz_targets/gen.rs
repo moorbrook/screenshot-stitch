@@ -140,7 +140,7 @@ pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
 /// columns they share at the left: fixed-bar detection may take it, and
 /// the rows beyond it that also agree, for a bar, which shrinks the
 /// evidence left at the joins.
-fn accidental_bar(c: &Case, page: &Rows) -> Option<String> {
+pub fn accidental_bar(c: &Case, page: &Rows) -> Option<String> {
     let w = c.cuts.iter().map(|k| k.w).min()?;
     let agree = |row: &dyn Fn(&Cut) -> usize| {
         let first = &c.cuts[0];
