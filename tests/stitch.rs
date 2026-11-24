@@ -520,6 +520,35 @@ fn output_symlink_is_replaced_not_written_through() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_special_file_at_the_output_is_kept() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let fifo = dir.path().join("pipe.png");
+    assert!(
+        Command::new("mkfifo").arg(&fifo).status()?.success(),
+        "mkfifo failed"
+    );
+    let forced = stitch(&[
+        "--force".as_ref(),
+        "-o".as_ref(),
+        fifo.as_ref(),
+        a.as_ref(),
+        b.as_ref(),
+    ])?;
+    let msg = String::from_utf8_lossy(&forced.stderr);
+    assert!(
+        !forced.status.success() && msg.contains("not a regular file"),
+        "--force replaced a FIFO: {msg}"
+    );
+    assert!(
+        std::os::unix::fs::FileTypeExt::is_fifo(&std::fs::symlink_metadata(&fifo)?.file_type()),
+        "the FIFO is gone"
+    );
+    Ok(())
+}
+
 #[test]
 fn output_naming_an_input_is_refused_even_with_force() -> Result<()> {
     let dir = tempfile::tempdir()?;
