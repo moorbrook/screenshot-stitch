@@ -334,6 +334,7 @@ fn discover(shots: &[Shot], floor: usize, split: bool) -> Result<Report> {
                 edges: &edges,
                 floor,
                 visits: 0,
+                validations_left: component.len().saturating_mul(2),
                 best: Vec::new(),
                 covered: 0,
             };
@@ -356,6 +357,7 @@ struct PartSearch<'a> {
     edges: &'a FxHashMap<(usize, usize), Edge>,
     floor: usize,
     visits: usize,
+    validations_left: usize,
     best: Vec<Group>,
     covered: usize,
 }
@@ -365,7 +367,7 @@ impl PartSearch<'_> {
         ids.sort_unstable_by_key(|&i| self.rank[i]);
         self.cover(&ids, &mut Vec::new(), 0)?;
         self.merge_parts()?;
-        if self.visits >= matcher::SEARCH_LIMIT && self.covered < ids.len() {
+        if self.exhausted() && self.covered < ids.len() {
             report.ambiguous.push(Ambiguous {
                 shots: names(self.shots, &ids),
                 reason: "part search reached its limit".into(),
@@ -373,6 +375,10 @@ impl PartSearch<'_> {
         }
         report.groups.extend(self.best);
         Ok(())
+    }
+
+    fn exhausted(&self) -> bool {
+        self.visits >= matcher::SEARCH_LIMIT || self.validations_left == 0
     }
 
     // Several covers can place every shot. Combine any parts of the
@@ -436,7 +442,7 @@ impl PartSearch<'_> {
                 chosen,
                 covered,
             )?;
-            if covered + remaining.len() - 1 > self.covered && self.visits < matcher::SEARCH_LIMIT {
+            if covered + remaining.len() - 1 > self.covered && !self.exhausted() {
                 let rest: Vec<_> = remaining.iter().copied().filter(|&i| i != start).collect();
                 self.cover(&rest, chosen, covered)?;
             }
@@ -452,7 +458,7 @@ impl PartSearch<'_> {
         chosen: &mut Vec<Group>,
         covered: usize,
     ) -> Result<()> {
-        if self.visits >= matcher::SEARCH_LIMIT || covered + remaining.len() <= self.covered {
+        if self.exhausted() || covered + remaining.len() <= self.covered {
             return Ok(());
         }
         self.visits += 1;
@@ -485,14 +491,15 @@ impl PartSearch<'_> {
             } else {
                 path.pop_back();
             }
-            if covered + remaining.len() <= self.covered {
+            if self.exhausted() || covered + remaining.len() <= self.covered {
                 return Ok(());
             }
         }
         if !backwards {
             return self.extend(remaining, path, true, chosen, covered);
         }
-        if path.len() >= 2 {
+        if path.len() >= 2 && !self.exhausted() {
+            self.validations_left -= 1;
             let ids = path.make_contiguous();
             if let Checked::Joined(g) = group(self.shots, self.rank, ids, self.edges, self.floor)? {
                 let rest: Vec<_> = remaining
