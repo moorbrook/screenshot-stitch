@@ -380,9 +380,10 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
                 .collect();
             let possible = |i: usize, j: usize| could_be_near(&rows[i], &rows[j]);
             let near = |i: usize, j: usize| near_duplicate(&rows[i], &rows[j]);
-            let keys = |i: usize| rows[i].blocks.clone();
+            let blocks = |i: usize| rows[i].blocks.clone();
+            let stripes = |i: usize| rows[i].stripes.clone();
             let relations = Relations {
-                keys: &keys,
+                keyings: &[&blocks, &stripes],
                 possible: &possible,
                 near: &near,
             };
@@ -476,8 +477,8 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. A mixed remainder is
 /// first tried with the first class linked to the first as its centre, then
-/// split into classes sharing a key, or failing that into the components of
-/// `possible`, each part clustered alone (the first class's part reusing its
+/// split into classes sharing a key, in each keying in turn, or failing that
+/// into the components of `possible`, each part clustered alone (the first class's part reusing its
 /// comparisons). Only a part that does not split compares every pair, with
 /// storage linear in the classes.
 fn near_clusters(
@@ -486,7 +487,7 @@ fn near_clusters(
     relations: &Relations,
 ) -> Vec<(Vec<usize>, Option<usize>)> {
     let Relations {
-        keys,
+        keyings,
         possible,
         near,
     } = *relations;
@@ -517,7 +518,12 @@ fn near_clusters(
                 return out;
             }
         }
-        let mut parts = sharing_a_key(&rest, keys);
+        let mut parts = vec![(0..rest.len()).collect::<Vec<_>>()];
+        for keys in keyings {
+            if parts.len() == 1 {
+                parts = sharing_a_key(&rest, *keys);
+            }
+        }
         if parts.len() == 1 {
             parts = union_find(rest.len(), |i, j| possible(rest[i], rest[j]));
         }
@@ -565,10 +571,10 @@ fn near_clusters(
 
 /// The relations [`near_clusters`] works with, on class indices. Each is
 /// implied by the next: two classes that are `near` are `possible`, and two
-/// that are `possible` share one of their `keys`.
+/// that are `possible` share a key in each of the `keyings`.
 #[derive(Clone, Copy)]
 struct Relations<'r> {
-    keys: &'r dyn Fn(usize) -> Vec<u64>,
+    keyings: &'r [&'r dyn Fn(usize) -> Vec<u64>],
     possible: &'r dyn Fn(usize, usize) -> bool,
     near: &'r dyn Fn(usize, usize) -> bool,
 }
@@ -618,14 +624,31 @@ fn union_find(n: usize, mut linked: impl FnMut(usize, usize) -> bool) -> Vec<Vec
 
 /// A shot's rows as near-duplicate matching sees them: which rows are
 /// telling, that is neither equal to a neighbour, repeated more than 32
-/// times, nor one colour; and keys for `limit + 1` disjoint blocks of rows,
-/// where `limit` is the most unequal rows [`near_rule`] allows. A near pair
-/// has at most `limit` rows whose hashes differ, which leave some block
-/// whole, so near shots always share a key.
+/// times, nor one colour; and keys for two ways of splitting the rows into
+/// `limit + 1` disjoint sets, where `limit` is the most unequal rows
+/// [`near_rule`] allows ([`near_limit`]): contiguous blocks, and stripes of
+/// every `limit + 1`-th row. A near pair has at most `limit` rows whose
+/// hashes differ, which leave some set whole in either split, so near shots
+/// share a key in both. Stripes separate views that share a fixed bar, which
+/// can fill a whole block.
 struct NearRows<'a> {
     sig: &'a Signature,
     telling: Vec<bool>,
     blocks: Vec<u64>,
+    stripes: Vec<u64>,
+}
+
+/// The most rows of a `height`-row shot that can be unequal in a near pair:
+/// with d unequal rows and P = [`NEAR_PERCENT`], a match needs
+/// 100 same >= P (same + d) with same <= height - d, so
+/// 100 d <= (100 - P) height.
+fn near_limit(height: usize) -> usize {
+    usize::try_from(wide(height) * wide(100 - NEAR_PERCENT) / 100).unwrap_or(height)
+}
+
+/// `x` as a u64, which holds any usize on supported targets.
+fn wide(x: usize) -> u64 {
+    u64::try_from(x).unwrap_or(u64::MAX)
 }
 
 impl<'a> NearRows<'a> {
@@ -643,39 +666,47 @@ impl<'a> NearRows<'a> {
                 !stationary && counts[&row] <= 32 && !sig.uniform_prefix(y, width)
             })
             .collect();
-        let count = height * (100 - NEAR_PERCENT) / 100 + 1;
+        let count = near_limit(height) + 1;
+        // Where block `b` starts, in u64 so that `b * height` cannot
+        // overflow a 32-bit usize; the result is at most `height`.
+        let start =
+            |b: usize| usize::try_from(wide(b) * wide(height) / wide(count)).unwrap_or(height);
+        let key = |b: usize, rows: &mut dyn Iterator<Item = usize>| {
+            let mut hasher = rustc_hash::FxHasher::default();
+            b.hash(&mut hasher);
+            for y in rows {
+                sig.prefix(y, width).hash(&mut hasher);
+            }
+            hasher.finish()
+        };
         let blocks = (0..count)
-            .map(|b| {
-                let mut hasher = rustc_hash::FxHasher::default();
-                b.hash(&mut hasher);
-                for y in b * height / count..(b + 1) * height / count {
-                    sig.prefix(y, width).hash(&mut hasher);
-                }
-                hasher.finish()
-            })
+            .map(|b| key(b, &mut (start(b)..start(b + 1))))
+            .collect();
+        let stripes = (0..count)
+            .map(|b| key(b, &mut (b..height).step_by(count)))
             .collect();
         Self {
             sig,
             telling,
             blocks,
+            stripes,
         }
     }
 }
 
 /// The near-duplicate rule for two same-size shots, given which rows are
 /// equal. A row that differs always counts against; an equal row counts for
-/// only if it is telling in either shot. With d unequal rows and
-/// P = [`NEAR_PERCENT`], a match needs 100 same >= P (same + d) with
-/// same <= height - d, so 100 d <= (100 - P) height: past that, no match.
+/// only if it is telling in either shot. Past [`near_limit`] unequal rows
+/// there is no match.
 fn near_rule(a: &NearRows, b: &NearRows, equal: impl Fn(usize) -> bool) -> bool {
     let height = a.telling.len();
-    let limit = height * (100 - NEAR_PERCENT);
+    let limit = near_limit(height);
     let (mut same, mut informative, mut differ) = (0, 0, 0);
     for y in 0..height {
         let equal = equal(y);
         if !equal {
             differ += 1;
-            if differ * 100 > limit {
+            if differ > limit {
                 return false;
             }
         }
@@ -684,7 +715,7 @@ fn near_rule(a: &NearRows, b: &NearRows, equal: impl Fn(usize) -> bool) -> bool 
             same += usize::from(equal);
         }
     }
-    same >= 3 && same * 100 >= informative * NEAR_PERCENT
+    same >= 3 && wide(same) * 100 >= wide(informative) * wide(NEAR_PERCENT)
 }
 
 /// The rule with rows compared by hash. Equal pixels give equal hashes, so
@@ -1080,13 +1111,14 @@ mod tests {
                         .collect()
                 };
                 let shared = |_: usize| vec![0];
-                let keyings: [&dyn Fn(usize) -> Vec<u64>; 2] = [&edges, &shared];
+                let keyings: [&[&dyn Fn(usize) -> Vec<u64>]; 4] =
+                    [&[], &[&edges], &[&shared], &[&shared, &edges]];
                 for possible in possibles {
-                    for keys in keyings {
+                    for keyings in keyings {
                         for known in [false, true] {
                             let row = known.then(|| (1..n).map(|o| near(0, o)).collect());
                             let relations = Relations {
-                                keys,
+                                keyings,
                                 possible,
                                 near: &near,
                             };
@@ -1101,7 +1133,8 @@ mod tests {
     }
 
     /// Two shots that differ in exactly as many rows as the near rule
-    /// allows, spread one to a block if there were one block fewer, are
+    /// allows, spread to break every set if the rows were split one set fewer
+    /// ways, are
     /// near duplicates and share a block key.
     #[test]
     fn near_shots_at_the_limit_share_a_block() -> anyhow::Result<()> {
@@ -1111,7 +1144,7 @@ mod tests {
             [v, v.wrapping_mul(3), v.wrapping_add(7), 255]
         };
         let limit = height * (100 - NEAR_PERCENT) / 100;
-        let differs = |y: usize| y.is_multiple_of(height / limit);
+        let differs = |y: usize| y.is_multiple_of(height / limit + 1);
         let frame = |changed: bool| {
             let pixels = (0..height)
                 .flat_map(|y| (0..width).map(move |x| (x, y)))
@@ -1127,6 +1160,7 @@ mod tests {
         assert_eq!((0..height).filter(|&y| differs(y)).count(), limit);
         assert!(near_duplicate(&ra, &rb));
         assert!(ra.blocks.iter().any(|k| rb.blocks.contains(k)));
+        assert!(ra.stripes.iter().any(|k| rb.stripes.contains(k)));
         Ok(())
     }
 }
