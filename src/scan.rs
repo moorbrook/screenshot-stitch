@@ -443,6 +443,15 @@ fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
     classes
 }
 
+/// The root of `x` in a union-find forest, halving paths on the way.
+fn root(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
 /// Clusters of `n` classes in name order under the near-duplicate relation,
 /// each with its centre: the first class that matches every other member.
 ///
@@ -451,7 +460,7 @@ fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
 /// name order: one matching none of the rest stands alone, and one matching
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. Only a mixed remainder
-/// compares every pair, keeping just the matches.
+/// compares every pair, with storage linear in the classes.
 fn near_clusters(
     n: usize,
     near: impl Fn(usize, usize) -> bool,
@@ -469,44 +478,37 @@ fn near_clusters(
             rest.remove(0);
             continue;
         }
-        // Matches among the rest, by position in `rest`.
-        let mut links: Vec<Vec<usize>> = vec![Vec::new(); rest.len()];
-        for (j, &m) in matched.iter().enumerate() {
-            if m {
-                links[0].push(j + 1);
-                links[j + 1].push(0);
-            }
-        }
-        for i in 1..rest.len() {
-            for j in i + 1..rest.len() {
-                if near(rest[i], rest[j]) {
-                    links[i].push(j);
-                    links[j].push(i);
+        // Components by union-find over positions in `rest`, and each
+        // class's number of matches: a class matches every other member of
+        // its component when that number is the component's size less one.
+        let m = rest.len();
+        let mut parent: Vec<usize> = (0..m).collect();
+        let mut count = vec![0usize; m];
+        for i in 0..m {
+            for j in i + 1..m {
+                let linked = if i == 0 {
+                    matched[j - 1]
+                } else {
+                    near(rest[i], rest[j])
+                };
+                if linked {
+                    count[i] += 1;
+                    count[j] += 1;
+                    let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                    parent[a.max(b)] = a.min(b);
                 }
             }
         }
-        let mut seen = vec![false; rest.len()];
-        for start in 0..rest.len() {
-            if seen[start] {
-                continue;
-            }
-            seen[start] = true;
-            let mut cluster = vec![start];
-            let mut next = 0;
-            while let Some(&i) = cluster.get(next) {
-                next += 1;
-                for &j in &links[i] {
-                    if !seen[j] {
-                        seen[j] = true;
-                        cluster.push(j);
-                    }
-                }
-            }
-            cluster.sort_unstable();
+        let mut components: Vec<Vec<usize>> = vec![Vec::new(); m];
+        for i in 0..m {
+            let r = root(&mut parent, i);
+            components[r].push(i);
+        }
+        for cluster in components.into_iter().filter(|c| !c.is_empty()) {
             let center = cluster
                 .iter()
                 .copied()
-                .find(|&c| links[c].len() + 1 == cluster.len());
+                .find(|&c| count[c] + 1 == cluster.len());
             out.push((
                 cluster.iter().map(|&i| rest[i]).collect(),
                 center.map(|c| rest[c]),
