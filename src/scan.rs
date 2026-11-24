@@ -369,37 +369,13 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut sets = Vec::new();
     for mut ids in sizes {
         let classes = identical_classes(shots, &mut ids);
-        let n = classes.len();
         let near_pair = |i: usize, j: usize| {
             near_duplicate(
                 &shots[classes[i][0]].signature,
                 &shots[classes[j][0]].signature,
             )
         };
-        let first: Vec<bool> = (0..n).map(|j| j == 0 || near_pair(0, j)).collect();
-        // When the first class matches every other, the bucket is one cluster
-        // and that class is its first-named centre, whatever the rest do, so
-        // the other pairs need no comparison and no relation is stored.
-        let near = if first.iter().all(|&m| m) {
-            None
-        } else {
-            let mut near = vec![vec![false; n]; n];
-            for j in 1..n {
-                (near[0][j], near[j][0]) = (first[j], first[j]);
-                for i in 1..j {
-                    near[i][j] = near_pair(i, j);
-                    near[j][i] = near[i][j];
-                }
-            }
-            Some(near)
-        };
-        // Near duplicates need not chain (A nearly B, B nearly C, A not
-        // nearly C), so a cluster collapses onto a class that matches every
-        // other class, the first by name; without one it is ambiguous.
-        let found = near
-            .as_ref()
-            .map_or_else(|| vec![(0..n).collect()], |m| clusters(m));
-        for cluster in found {
+        for (cluster, center) in near_clusters(classes.len(), near_pair) {
             let members: Vec<usize> = cluster
                 .iter()
                 .flat_map(|&c| classes[c].iter().copied())
@@ -407,14 +383,6 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
             if members.len() < 2 {
                 continue;
             }
-            let center = cluster
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    near.as_ref()
-                        .is_none_or(|m| cluster.iter().all(|&o| o == c || m[c][o]))
-                })
-                .min_by_key(|&c| classes[c][0]);
             for &m in &members {
                 dropped[m] = true;
             }
@@ -475,28 +443,76 @@ fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
     classes
 }
 
-/// Connected components of the relation `same`, each in index order.
-fn clusters(same: &[Vec<bool>]) -> Vec<Vec<usize>> {
-    let mut seen = vec![false; same.len()];
+/// Clusters of `n` classes in name order under the near-duplicate relation,
+/// each with its centre: the first class that matches every other member.
+///
+/// Near duplicates need not chain (A nearly B, B nearly C, A not nearly C),
+/// so a cluster without a centre is ambiguous. Classes are peeled off in
+/// name order: one matching none of the rest stands alone, and one matching
+/// all of them is the centre of the rest, so a bucket of copies or with
+/// unrelated shots costs one comparison per class. Only a mixed remainder
+/// compares every pair, keeping just the matches.
+fn near_clusters(
+    n: usize,
+    near: impl Fn(usize, usize) -> bool,
+) -> Vec<(Vec<usize>, Option<usize>)> {
     let mut out = Vec::new();
-    for start in 0..same.len() {
-        if seen[start] {
+    let mut rest: Vec<usize> = (0..n).collect();
+    while let Some((&first, others)) = rest.split_first() {
+        let matched: Vec<bool> = others.iter().map(|&o| near(first, o)).collect();
+        if matched.iter().all(|&m| m) {
+            out.push((rest.clone(), Some(first)));
+            return out;
+        }
+        if !matched.iter().any(|&m| m) {
+            out.push((vec![first], Some(first)));
+            rest.remove(0);
             continue;
         }
-        seen[start] = true;
-        let mut cluster = vec![start];
-        let mut next = 0;
-        while let Some(&i) = cluster.get(next) {
-            next += 1;
-            for j in 0..same.len() {
-                if !seen[j] && same[i][j] {
-                    seen[j] = true;
-                    cluster.push(j);
+        // Matches among the rest, by position in `rest`.
+        let mut links: Vec<Vec<usize>> = vec![Vec::new(); rest.len()];
+        for (j, &m) in matched.iter().enumerate() {
+            if m {
+                links[0].push(j + 1);
+                links[j + 1].push(0);
+            }
+        }
+        for i in 1..rest.len() {
+            for j in i + 1..rest.len() {
+                if near(rest[i], rest[j]) {
+                    links[i].push(j);
+                    links[j].push(i);
                 }
             }
         }
-        cluster.sort_unstable();
-        out.push(cluster);
+        let mut seen = vec![false; rest.len()];
+        for start in 0..rest.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut cluster = vec![start];
+            let mut next = 0;
+            while let Some(&i) = cluster.get(next) {
+                next += 1;
+                for &j in &links[i] {
+                    if !seen[j] {
+                        seen[j] = true;
+                        cluster.push(j);
+                    }
+                }
+            }
+            cluster.sort_unstable();
+            let center = cluster
+                .iter()
+                .copied()
+                .find(|&c| links[c].len() + 1 == cluster.len());
+            out.push((
+                cluster.iter().map(|&i| rest[i]).collect(),
+                center.map(|c| rest[c]),
+            ));
+        }
+        return out;
     }
     out
 }
