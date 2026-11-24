@@ -60,7 +60,7 @@ impl Frame {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Placement {
     pub frame: usize,
     pub x: usize,
@@ -68,7 +68,7 @@ pub struct Placement {
     pub rows: Range<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Plan {
     background: Pixel,
     pub width: usize,

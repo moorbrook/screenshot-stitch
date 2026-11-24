@@ -50,6 +50,18 @@ impl Signature {
             fingerprints: Fingerprints::new(frame),
         })
     }
+    /// Checks the decoded pixels before applying a plan made from this signature.
+    #[must_use]
+    pub fn matches_frame(&self, frame: &Frame) -> bool {
+        self.width == frame.width()
+            && self.height == frame.height()
+            && (0..self.height).step_by(TILE).all(|top| {
+                let end = self.height.min(top + TILE);
+                (0..self.width).all(|x| {
+                    (top..end).all(|y| self.pixel(x, y) == u32::from_le_bytes(frame.row(y)[x]))
+                })
+            })
+    }
     pub(crate) fn fingerprints(&self) -> &Fingerprints {
         &self.fingerprints
     }

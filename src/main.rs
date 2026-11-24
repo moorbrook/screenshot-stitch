@@ -20,6 +20,9 @@ struct Args {
     /// --force is given; an input is never overwritten.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Write consistent runs to part-001.png, part-002.png, ... in this folder.
+    #[arg(long, conflicts_with_all = ["output", "force"])]
+    parts: Option<PathBuf>,
     /// Replace an existing output file.
     #[arg(long)]
     force: bool,
@@ -62,6 +65,10 @@ fn main() -> Result<()> {
             timings,
         }) => run_scan(&dir, json, stitch.as_deref(), into_scanned_dir, timings),
         None => {
+            if let Some(dir) = args.parts {
+                ensure!(!args.shots.is_empty(), "no screenshots given");
+                return run_parts(&dir, args.shots, args.timings);
+            }
             let Some(output) = args.output else {
                 bail!("give -o <output.png> and the screenshots, or `stitch scan <dir>`");
             };
@@ -216,6 +223,45 @@ struct Scanned<'a> {
     report: &'a scan::Report,
 }
 
+fn run_parts(dir: &Path, mut paths: Vec<PathBuf>, timings: bool) -> Result<()> {
+    let start = Instant::now();
+    paths.sort();
+    let shots = paths
+        .par_iter()
+        .map(|path| {
+            let (frame, _) =
+                png_io::read(path).with_context(|| format!("reading {}", path.display()))?;
+            Ok(scan::Shot {
+                name: path.display().to_string(),
+                signature: screenshot_stitch::Signature::new(&frame)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let report = scan::parts(&shots, 3)?;
+    std::fs::create_dir_all(dir)?;
+    let mut used = vec![false; paths.len()];
+    for (n, group) in report.groups.iter().enumerate() {
+        let out = dir.join(format!("part-{:03}.png", n + 1));
+        for &id in &group.ids {
+            used[id] = true;
+        }
+        write_group(&out, group, &paths, &shots)?;
+        println!("{}: {}", out.display(), group.shots.join(", "));
+    }
+    for (path, used) in paths.iter().zip(used) {
+        if !used {
+            println!("outside parts: {}", path.display());
+        }
+    }
+    for ambiguous in &report.ambiguous {
+        println!("ambiguous: {}", ambiguous.reason);
+    }
+    if timings {
+        eprintln!("total={:.3?}", start.elapsed());
+    }
+    Ok(())
+}
+
 fn run_scan(
     dir: &Path,
     json: bool,
@@ -234,7 +280,11 @@ fn run_scan(
     let start = Instant::now();
     let folder = scan::load(dir).with_context(|| format!("reading {}", dir.display()))?;
     let loaded = Instant::now();
-    let report = scan::scan(&folder.shots)?;
+    let report = if stitch.is_some() {
+        scan::parts(&folder.shots, scan::JOIN_FLOOR)?
+    } else {
+        scan::scan(&folder.shots)?
+    };
     let matched = Instant::now();
     let scanned = Scanned {
         dir: dir.display().to_string(),
@@ -260,12 +310,16 @@ fn run_scan(
     if let Some(out) = stitch {
         std::fs::create_dir_all(out)?;
         for group in &report.groups {
-            let paths: Vec<&Path> = group
-                .ids
-                .iter()
-                .map(|&i| folder.paths[i].as_path())
-                .collect();
-            write_group(out, &paths)?;
+            let stem = folder.paths[group.ids[0]]
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            write_group(
+                &out.join(format!("{stem}-stitched.png")),
+                group,
+                &folder.paths,
+                &folder.shots,
+            )?;
         }
     }
     Ok(())
@@ -273,20 +327,32 @@ fn run_scan(
 
 // Decodes the group's files again for their pixels: the scan kept only
 // signatures, and only a requested write needs pixels.
-fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
-    let inputs = shots
+fn write_group(
+    path: &Path,
+    group: &scan::Group,
+    paths: &[PathBuf],
+    shots: &[scan::Shot],
+) -> Result<()> {
+    let inputs = group
+        .ids
         .par_iter()
-        .map(|path| png_io::read(path).with_context(|| format!("reading {}", path.display())))
+        .map(|&i| {
+            let path = &paths[i];
+            let (frame, meta) =
+                png_io::read(path).with_context(|| format!("reading {}", path.display()))?;
+            ensure!(
+                shots[i].signature.matches_frame(&frame),
+                "{} changed since matching",
+                path.display()
+            );
+            Ok((frame, meta))
+        })
         .collect::<Result<Vec<_>>>()?;
     let (frames, metadata): (Vec<_>, Vec<_>) = inputs.into_iter().unzip();
-    let image = compose(&frames, &plan(&frames)?)?;
-    let stem = shots[0]
-        .file_stem()
-        .map_or_else(|| "group".into(), |s| s.to_string_lossy().into_owned());
-    let path = out.join(format!("{stem}-stitched.png"));
+    let image = compose(&frames, &group.plan)?;
     // Never replaces: two scans never overwrite each other's output.
     png_io::publish(
-        &path,
+        path,
         false,
         |file| png_io::write_to(file, &image, &metadata[0]),
         || Ok(()),
@@ -416,11 +482,12 @@ mod render_tests {
     }
 
     #[test]
-    fn text_report() {
+    fn text_report() -> anyhow::Result<()> {
         let report = Report {
             groups: vec![Group {
                 shots: vec!["top.png".into(), "bottom.png".into()],
                 ids: vec![0, 1],
+                plan: screenshot_stitch::plan(&[screenshot_stitch::Frame::new(1, vec![[0; 4]])?])?,
                 joins: vec![join("top.png", "bottom.png", 943, 539)],
             }],
             duplicates: vec![Duplicate {
@@ -452,5 +519,6 @@ mod render_tests {
              unreadable: e.png: not a PNG\n\
              1 weak matches below 12 rows, not joined:\n  a.png -> c.png dy=40 dx=-13 (5 of 7)\n"
         );
+        Ok(())
     }
 }

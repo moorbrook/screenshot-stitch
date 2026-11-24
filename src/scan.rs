@@ -33,7 +33,7 @@ pub struct Shot {
     pub signature: Signature,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Join {
     pub from: String,
     pub to: String,
@@ -45,7 +45,7 @@ pub struct Join {
     pub informative: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Group {
     /// Shots in scroll order.
     pub shots: Vec<String>,
@@ -54,6 +54,9 @@ pub struct Group {
     #[serde(skip)]
     pub ids: Vec<usize>,
     pub joins: Vec<Join>,
+    /// Checked plan, indexed in the same scroll order as `ids`.
+    #[serde(skip)]
+    pub plan: crate::Plan,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,11 +108,6 @@ struct Pair {
     whole: Placements,
 }
 
-/// Rows below which a placement is weak, as a rule on one edge.
-fn joins(e: &Edge) -> bool {
-    e.score >= JOIN_FLOOR
-}
-
 /// The join of `top` to `below` it, in frame rows, keeping one shot's bar.
 ///
 /// A passage repeated at the same screen rows of two shots looks like a
@@ -118,20 +116,34 @@ fn joins(e: &Edge) -> bool {
 /// `below` while cutting both of `top`, lets that overlap match, while rows
 /// that are bars in both shots stay cut, so shared chrome alone joins
 /// nothing and the usual thresholds apply to the rows that remain.
-fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) -> Result<Edge> {
+fn uncut_join(
+    top: &Signature,
+    below: &Signature,
+    header: usize,
+    footer: usize,
+    shifts: Option<&[i64]>,
+) -> Result<Edge> {
     let (ht, hb) = (top.height(), below.height());
     // Each comparison, and what to add to its offset for frame rows. Only a
     // bar that was cut can be kept, so a pair with one bar retries once.
     let mut tries = Vec::new();
     if footer > 0 {
         tries.push((
-            matcher::pair(&top.body(header..ht), &below.body(header..hb - footer))?,
+            matcher::pair_at_shifts(
+                &top.body(header..ht),
+                &below.body(header..hb - footer),
+                shifts,
+            )?,
             0,
         ));
     }
     if header > 0 {
         tries.push((
-            matcher::pair(&top.body(header..ht - footer), &below.body(0..hb - footer))?,
+            matcher::pair_at_shifts(
+                &top.body(header..ht - footer),
+                &below.body(0..hb - footer),
+                shifts,
+            )?,
             header,
         ));
     }
@@ -163,7 +175,7 @@ fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) 
 fn content_rank(shots: &[Shot], kept: &[usize]) -> Vec<usize> {
     let mut rank = vec![0; shots.len()];
     let mut by_content = kept.to_vec();
-    // By size first: ranks are compared only within one size.
+    // Size, then pixels, gives a total order independent of the input paths.
     let size = |i: usize| (shots[i].signature.width(), shots[i].signature.height());
     by_content.sort_unstable_by(|&i, &j| {
         size(i).cmp(&size(j)).then_with(|| {
@@ -183,6 +195,61 @@ fn content_rank(shots: &[Shot], kept: &[usize]) -> Vec<usize> {
 /// # Errors
 /// Only on arithmetic overflow in a placement.
 pub fn scan(shots: &[Shot]) -> Result<Report> {
+    discover(shots, JOIN_FLOOR, false)
+}
+
+/// Finds disjoint, individually stitchable parts of a selection.
+/// # Errors
+/// Reports arithmetic overflow in a placement.
+pub fn parts(shots: &[Shot], floor: usize) -> Result<Report> {
+    discover(shots, floor.max(3), true)
+}
+
+fn compare_pair(shots: &[Shot], rank: &[usize], a: usize, b: usize, floor: usize) -> Result<Pair> {
+    let (a, b) = if rank[b] < rank[a] { (b, a) } else { (a, b) };
+    let (sa, sb) = (&shots[a].signature, &shots[b].signature);
+    let (header, footer) = fixed_header_footer(&[sa, sb]);
+    let shifts = matcher::scan_shifts(sa, sb)?;
+    let found = matcher::pair_at_shifts(
+        &sa.body(header..sa.height() - footer),
+        &sb.body(header..sb.height() - footer),
+        shifts.as_deref(),
+    )?;
+    let whole = if header == 0 && footer == 0 {
+        found
+    } else {
+        matcher::pair_at_shifts(
+            &sa.body(0..sa.height()),
+            &sb.body(0..sb.height()),
+            shifts.as_deref(),
+        )?
+    };
+    let mut found = found;
+    // Only where the cut bodies do not join.
+    if (header, footer) != (0, 0) {
+        for (i, (top, bottom)) in [(sa, sb), (sb, sa)].into_iter().enumerate() {
+            if found[i].score < floor {
+                // A retry that does not join keeps the weak match.
+                let reversed;
+                let candidates = if i == 0 {
+                    shifts.as_deref()
+                } else {
+                    reversed = shifts
+                        .as_ref()
+                        .map(|s| s.iter().map(|dx| -dx).collect::<Vec<_>>());
+                    reversed.as_deref()
+                };
+                let retry = uncut_join(top, bottom, header, footer, candidates)?;
+                if retry.score >= floor {
+                    found[i] = retry;
+                }
+            }
+        }
+    }
+    Ok(Pair { a, b, found, whole })
+}
+
+fn discover(shots: &[Shot], floor: usize, split: bool) -> Result<Report> {
     let mut report = Report::default();
     let kept = duplicates(shots, &mut report);
     let rank = content_rank(shots, &kept);
@@ -192,44 +259,7 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
         .flat_map(|(i, &a)| kept[i + 1..].iter().map(move |&b| (a, b)))
         .collect::<Vec<_>>()
         .into_par_iter()
-        .map(|(a, b)| {
-            let size = |i: usize| (shots[i].signature.width(), shots[i].signature.height());
-            let (a, b) = if size(a) == size(b) && rank[b] < rank[a] {
-                (b, a)
-            } else {
-                (a, b)
-            };
-            let (sa, sb) = (&shots[a].signature, &shots[b].signature);
-            let (header, footer) = fixed_header_footer(&[sa, sb]);
-            let found = matcher::pair(
-                &sa.body(header..sa.height() - footer),
-                &sb.body(header..sb.height() - footer),
-            )?;
-            // Containment needs one shot's rows to fit inside the other's; a
-            // wider inner shot is still listed as possibly contained.
-            let fits = |x: &Signature, y: &Signature| x.height() <= y.height();
-            let whole = if header == 0 && footer == 0 {
-                found
-            } else if fits(sa, sb) || fits(sb, sa) {
-                matcher::pair(&sa.body(0..sa.height()), &sb.body(0..sb.height()))?
-            } else {
-                [Edge::default(); 4]
-            };
-            let mut found = found;
-            // Only where the cut bodies do not join.
-            if (header, footer) != (0, 0) {
-                for (i, (top, bottom)) in [(sa, sb), (sb, sa)].into_iter().enumerate() {
-                    if !joins(&found[i]) {
-                        // A retry that does not join keeps the weak match.
-                        let retry = uncut_join(top, bottom, header, footer)?;
-                        if joins(&retry) {
-                            found[i] = retry;
-                        }
-                    }
-                }
-            }
-            Ok(Pair { a, b, found, whole })
-        })
+        .map(|(a, b)| compare_pair(shots, &rank, a, b, floor))
         .collect::<Result<_>>()?;
 
     // Accepted joins as a directed edge list, plus weak ones for the report.
@@ -237,7 +267,7 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
     let mut inside: Vec<(usize, usize, Edge)> = Vec::new();
     for p in &pairs {
         for (from, to, e) in [(p.a, p.b, p.found[0]), (p.b, p.a, p.found[1])] {
-            if joins(&e) {
+            if e.score >= floor {
                 edges.insert((from, to), e);
             } else if e.score > 0 {
                 report.weak.push(join(shots, from, to, &e));
@@ -286,10 +316,208 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
 
     for component in components(shots.len(), &kept, &removed, &edges) {
         if component.len() >= 2 {
-            group(shots, &rank, &component, &edges, &mut report)?;
+            match group(shots, &rank, &component, &edges, floor)? {
+                Checked::Joined(g) => {
+                    report.groups.push(g);
+                    continue;
+                }
+                Checked::Conflict(a) => report.ambiguous.push(a),
+                Checked::Refused(a) => report.unjoinable.push(a),
+            }
+        }
+        if split {
+            let search = PartSearch {
+                shots,
+                rank: &rank,
+                edges: &edges,
+                floor,
+                visits: 0,
+                best: Vec::new(),
+                covered: 0,
+            };
+            search.report_parts(component, &mut report)?;
         }
     }
+    if split {
+        report.groups.sort_by_key(|g| rank[g.ids[0]]);
+    }
     Ok(report)
+}
+
+/// Enumerates disjoint paths, trying a source and its nearest successors
+/// first. Every path through the chosen shot has a forward suffix and a
+/// backward prefix. Skipping that shot also lets both branches of a fork
+/// find their own partners. A full cover cannot be improved.
+struct PartSearch<'a> {
+    shots: &'a [Shot],
+    rank: &'a [usize],
+    edges: &'a FxHashMap<(usize, usize), Edge>,
+    floor: usize,
+    visits: usize,
+    best: Vec<Group>,
+    covered: usize,
+}
+
+impl PartSearch<'_> {
+    fn report_parts(mut self, mut ids: Vec<usize>, report: &mut Report) -> Result<()> {
+        ids.sort_unstable_by_key(|&i| self.rank[i]);
+        self.cover(&ids, &mut Vec::new(), 0)?;
+        self.merge_parts()?;
+        for i in ids {
+            if !self.best.iter().any(|g| g.ids.contains(&i)) {
+                let reason = if self.visits >= matcher::SEARCH_LIMIT {
+                    "outside the best part cover found before the search limit"
+                } else {
+                    "outside the selected parts"
+                };
+                report.unjoinable.push(Ambiguous {
+                    shots: names(self.shots, &[i]),
+                    reason: reason.into(),
+                });
+            }
+        }
+        report.groups.extend(self.best);
+        Ok(())
+    }
+
+    // Several covers can place every shot. Combine any parts of the
+    // chosen cover that also pass validation together.
+    fn merge_parts(&mut self) -> Result<()> {
+        let mut i = 0;
+        while i < self.best.len() {
+            let mut j = i + 1;
+            while j < self.best.len() {
+                let (a, b) = (&self.best[i].ids, &self.best[j].ids);
+                if a.iter().any(|&x| {
+                    b.iter().any(|&y| {
+                        self.edges.contains_key(&(x, y)) || self.edges.contains_key(&(y, x))
+                    })
+                }) {
+                    let ids = [a.as_slice(), b.as_slice()].concat();
+                    if let Checked::Joined(g) =
+                        group(self.shots, self.rank, &ids, self.edges, self.floor)?
+                    {
+                        self.best[i] = g;
+                        self.best.remove(j);
+                        i = 0;
+                        j = 1;
+                        continue;
+                    }
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    fn cover(
+        &mut self,
+        remaining: &[usize],
+        chosen: &mut Vec<Group>,
+        covered: usize,
+    ) -> Result<()> {
+        if covered > self.covered {
+            self.covered = covered;
+            self.best.clone_from(chosen);
+        }
+        if remaining.len() < 2 || covered + remaining.len() <= self.covered {
+            return Ok(());
+        }
+        let anchor = remaining.iter().copied().min_by_key(|&v| {
+            (
+                remaining
+                    .iter()
+                    .filter(|&&u| self.edges.contains_key(&(u, v)))
+                    .count(),
+                self.rank[v],
+            )
+        });
+        if let Some(start) = anchor {
+            self.extend(
+                remaining,
+                &mut VecDeque::from([start]),
+                false,
+                chosen,
+                covered,
+            )?;
+            if covered + remaining.len() - 1 > self.covered && self.visits < matcher::SEARCH_LIMIT {
+                let rest: Vec<_> = remaining.iter().copied().filter(|&i| i != start).collect();
+                self.cover(&rest, chosen, covered)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn extend(
+        &mut self,
+        remaining: &[usize],
+        path: &mut VecDeque<usize>,
+        backwards: bool,
+        chosen: &mut Vec<Group>,
+        covered: usize,
+    ) -> Result<()> {
+        if self.visits >= matcher::SEARCH_LIMIT || covered + remaining.len() <= self.covered {
+            return Ok(());
+        }
+        self.visits += 1;
+        let end = if backwards {
+            path[0]
+        } else {
+            path[path.len() - 1]
+        };
+        let mut next: Vec<_> = remaining
+            .iter()
+            .copied()
+            .filter(|i| !path.contains(i))
+            .filter_map(|i| {
+                let edge = if backwards { (i, end) } else { (end, i) };
+                self.edges
+                    .get(&edge)
+                    .map(|e| (e.dy, Reverse(e.score), self.rank[i], i))
+            })
+            .collect();
+        next.sort_unstable();
+        for (_, _, _, i) in next {
+            if backwards {
+                path.push_front(i);
+            } else {
+                path.push_back(i);
+            }
+            self.extend(remaining, path, backwards, chosen, covered)?;
+            if backwards {
+                path.pop_front();
+            } else {
+                path.pop_back();
+            }
+            if covered + remaining.len() <= self.covered {
+                return Ok(());
+            }
+        }
+        if !backwards {
+            return self.extend(remaining, path, true, chosen, covered);
+        }
+        if path.len() >= 2 {
+            let ids = path.make_contiguous();
+            if let Checked::Joined(g) = group(self.shots, self.rank, ids, self.edges, self.floor)? {
+                let rest: Vec<_> = remaining
+                    .iter()
+                    .copied()
+                    .filter(|i| !ids.contains(i))
+                    .collect();
+                chosen.push(g);
+                self.cover(&rest, chosen, covered + ids.len())?;
+                chosen.pop();
+            }
+        }
+        Ok(())
+    }
+}
+
+enum Checked {
+    Joined(Group),
+    Conflict(Ambiguous),
+    Refused(Ambiguous),
 }
 
 /// Lays out one component and, if it is one scroll, plans it as a group.
@@ -298,12 +526,11 @@ fn group(
     rank: &[usize],
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
-    report: &mut Report,
-) -> Result<()> {
+    floor: usize,
+) -> Result<Checked> {
     let order = match layout(shots, rank, component, edges)? {
         Err(ambiguous) => {
-            report.ambiguous.push(ambiguous);
-            return Ok(());
+            return Ok(Checked::Conflict(ambiguous));
         }
         Ok(layout) => layout,
     };
@@ -312,11 +539,10 @@ fn group(
     let plan = match plan_refs(&refs) {
         Ok(plan) => plan,
         Err(err) => {
-            report.unjoinable.push(Ambiguous {
+            return Ok(Checked::Refused(Ambiguous {
                 shots: names(shots, &order),
                 reason: err.to_string(),
-            });
-            return Ok(());
+            }));
         }
     };
     let ids: Vec<usize> = plan.placements.iter().map(|p| order[p.frame]).collect();
@@ -332,15 +558,18 @@ fn group(
         })
         .collect::<Result<Vec<i64>>>()?;
     // plan joins on three rows; the scan acts only on joins at its floor.
-    if let Some((w, e)) = ids.windows(2).zip(&plan.joins).find(|(_, e)| !joins(e)) {
-        report.unjoinable.push(Ambiguous {
+    if let Some((w, e)) = ids
+        .windows(2)
+        .zip(&plan.joins)
+        .find(|(_, e)| e.score < floor)
+    {
+        return Ok(Checked::Refused(Ambiguous {
             shots: names(shots, &ids),
             reason: format!(
-                "the join of {} to {} has {} matching rows, under {JOIN_FLOOR}",
+                "the join of {} to {} has {} matching rows, under {floor}",
                 shots[w[0]].name, shots[w[1]].name, e.score
             ),
-        });
-        return Ok(());
+        }));
     }
     // plan derives its own fixed bars over the whole group, which can differ
     // from each pair's; act only on a plan that places every shot where the
@@ -351,7 +580,7 @@ fn group(
         match usize::try_from(dy) {
             Ok(top) if (qy - py, qx - px) == (dy, e.dx) => frame_joins.push(Edge { dy: top, ..*e }),
             _ => {
-                report.unjoinable.push(Ambiguous {
+                return Ok(Checked::Refused(Ambiguous {
                     shots: names(shots, &ids),
                     reason: format!(
                         "the group plan places {} at dy={} dx={} after {}, but the pairwise joins place it at dy={} dx={}",
@@ -362,8 +591,7 @@ fn group(
                         qy - py,
                         qx - px
                     ),
-                });
-                return Ok(());
+                }));
             }
         }
     }
@@ -372,12 +600,23 @@ fn group(
         .zip(&frame_joins)
         .map(|(w, e)| join(shots, w[0], w[1], e))
         .collect();
-    report.groups.push(Group {
+    // Publish the plan in group order so writers can reopen exactly these
+    // inputs and apply the placement that passed both sets of checks.
+    let mut plan = plan;
+    let mut index = vec![0; frames.len()];
+    for (position, &frame) in frames.iter().enumerate() {
+        index[frame] = position;
+    }
+    plan.headers = frames.iter().map(|&frame| plan.headers[frame]).collect();
+    for p in plan.placements.iter_mut().chain(&mut plan.overlays) {
+        p.frame = index[p.frame];
+    }
+    Ok(Checked::Joined(Group {
         shots: names(shots, &ids),
         ids,
         joins,
-    });
-    Ok(())
+        plan,
+    }))
 }
 
 fn names(shots: &[Shot], ids: &[usize]) -> Vec<String> {
@@ -906,7 +1145,11 @@ type Tree = (
     FxHashMap<usize, usize>,
 );
 
-fn spanning_tree(component: &[usize], edges: &FxHashMap<(usize, usize), Edge>) -> Result<Tree> {
+fn spanning_tree(
+    rank: &[usize],
+    component: &[usize],
+    edges: &FxHashMap<(usize, usize), Edge>,
+) -> Result<Tree> {
     // A maximum spanning tree of the joins (Prim): each step places the
     // shot with the strongest join to a placed one. Unlike a walk from the
     // first name, the tree does not depend on which shot it starts from when
@@ -914,8 +1157,13 @@ fn spanning_tree(component: &[usize], edges: &FxHashMap<(usize, usize), Edge>) -
     let mut at: FxHashMap<usize, (i64, i64, Option<usize>)> = FxHashMap::default();
     // The score of the join that placed each shot; the root has none.
     let mut placed_by: FxHashMap<usize, usize> = FxHashMap::default();
-    at.insert(component[0], (0, 0, None));
-    placed_by.insert(component[0], usize::MAX);
+    let root = component
+        .iter()
+        .copied()
+        .min_by_key(|&i| rank[i])
+        .unwrap_or(component[0]);
+    at.insert(root, (0, 0, None));
+    placed_by.insert(root, usize::MAX);
     while at.len() < component.len() {
         let mut best: Option<(usize, usize, usize, i64, i64)> = None;
         for (&u, &(uy, ux, _)) in &at {
@@ -938,7 +1186,8 @@ fn spanning_tree(component: &[usize], edges: &FxHashMap<(usize, usize), Edge>) -
                 };
                 if let Some((score, y, x)) = place
                     && best.is_none_or(|(s, bu, bv, ..)| {
-                        (score, Reverse(u), Reverse(v)) > (s, Reverse(bu), Reverse(bv))
+                        (score, Reverse(rank[u]), Reverse(rank[v]))
+                            > (s, Reverse(rank[bu]), Reverse(rank[bv]))
                     })
                 {
                     best = Some((score, u, v, y, x));
@@ -966,7 +1215,7 @@ fn layout(
     component: &[usize],
     edges: &FxHashMap<(usize, usize), Edge>,
 ) -> Result<std::result::Result<Layout, Ambiguous>> {
-    let (at, placed_by) = spanning_tree(component, edges)?;
+    let (at, placed_by) = spanning_tree(rank, component, edges)?;
     // Every shot of a group that is not joined is named, so none drops out
     // of the report: the shots in conflict first, then the rest by name.
     let involving = |first: &[usize]| {
