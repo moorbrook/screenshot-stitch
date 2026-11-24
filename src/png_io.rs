@@ -9,6 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, ErrorKind, Write},
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Default)]
@@ -67,47 +68,79 @@ pub fn write(path: &Path, frame: &Frame, metadata: &Metadata) -> Result<()> {
 
 /// Creates `path` by writing into a new temporary file beside it, then
 /// linking that file to `path`, which fails if the name exists, or with
-/// `replace` renaming it over `path`. A failed write leaves nothing under
-/// `path`, and neither step writes through a symlink at `path`: a rename
-/// replaces the link itself.
+/// `replace` renaming it over `path`, keeping a replaced file's permissions.
+/// A failed write leaves nothing under `path`, and neither step writes
+/// through a symlink at `path`: a rename replaces the link itself.
 /// # Errors
 /// Reports an existing `path` (unless `replace`), and errors from creating
 /// the temporary file, from `write`, and from linking or renaming.
 pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()>) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    // Short, so a long output name cannot push it past a 255-byte name limit.
-    let temp = dir.join(format!(".stitch-{}.tmp", std::process::id()));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("creating {}", temp.display()))?;
+    // Unique per call, so overlapping writes in one process do not collide,
+    // and short, so a long output name cannot push it past a 255-byte limit.
+    let (temp, file) = loop {
+        let name = format!(
+            ".stitch-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        if path.file_name() == Some(name.as_ref()) {
+            continue;
+        }
+        let temp = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(anyhow::Error::new(err).context(format!("creating {}", temp.display())));
+            }
+        }
+    };
+    let kept = fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| replace && m.is_file())
+        .map(|m| m.permissions());
     let written = write(file)
         .with_context(|| format!("writing {}", temp.display()))
         .and_then(|()| {
-            let placed = if replace {
-                fs::rename(&temp, path)
+            if let Some(permissions) = kept {
+                fs::set_permissions(&temp, permissions)
+                    .with_context(|| format!("setting permissions on {}", temp.display()))?;
+            }
+            if replace {
+                fs::rename(&temp, path).with_context(|| format!("creating {}", path.display()))
             } else {
-                fs::hard_link(&temp, path)
-            };
-            placed.map_err(|err| {
-                if err.kind() == ErrorKind::AlreadyExists {
-                    anyhow!("{} exists; not overwriting", path.display())
-                } else {
-                    anyhow::Error::new(err).context(format!("creating {}", path.display()))
-                }
-            })
+                link_new(&temp, path)
+            }
         });
-    if !(replace && written.is_ok()) {
-        let removed =
-            fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()));
-        written?;
-        removed?;
+    let removed = match fs::remove_file(&temp) {
+        Err(err) if err.kind() != ErrorKind::NotFound => {
+            Err(anyhow::Error::new(err).context(format!("removing {}", temp.display())))
+        }
+        _ => Ok(()),
+    };
+    written?;
+    removed
+}
+
+// Gives `temp` the name `path` only if no file has it.
+fn link_new(temp: &Path, path: &Path) -> Result<()> {
+    match fs::hard_link(temp, path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            Err(anyhow!("{} exists; not overwriting", path.display()))
+        }
+        // A file system without hard links (exFAT, FAT): rename after checking
+        // the name is free. A file created in between would be replaced.
+        Err(_) if fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+            fs::rename(temp, path).with_context(|| format!("creating {}", path.display()))
+        }
+        Err(err) => Err(anyhow::Error::new(err).context(format!("creating {}", path.display()))),
     }
-    Ok(())
 }
 
 /// Writes into an already opened file.

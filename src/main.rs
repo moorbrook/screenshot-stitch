@@ -72,6 +72,18 @@ fn main() -> Result<()> {
 }
 
 fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> Result<()> {
+    // The check and the write go through the same resolved folder, so a
+    // folder symlink in `output` cannot point the write somewhere unchecked.
+    let folder = match output.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let name = output
+        .file_name()
+        .with_context(|| format!("{} is not a file name", output.display()))?;
+    let output = &std::fs::canonicalize(folder)
+        .with_context(|| format!("finding {}", folder.display()))?
+        .join(name);
     check_output(output, shots, force)?;
     let start = Instant::now();
     let inputs = shots

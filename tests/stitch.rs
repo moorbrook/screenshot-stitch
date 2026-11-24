@@ -365,6 +365,8 @@ fn existing_output_is_kept_unless_forced() -> Result<()> {
     let (a, b) = small_pair(dir.path())?;
     let out = dir.path().join("out.png");
     std::fs::write(&out, b"keep")?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     let refused = stitch(&["-o".as_ref(), out.as_ref(), a.as_ref(), b.as_ref()])?;
     let msg = String::from_utf8_lossy(&refused.stderr);
     assert!(
@@ -390,6 +392,12 @@ fn existing_output_is_kept_unless_forced() -> Result<()> {
         String::from_utf8_lossy(&forced.stderr)
     );
     assert_eq!(png_io::read(&out)?.0.height(), 12, "forced output height");
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&out)?.permissions()) & 0o777,
+        0o600,
+        "--force changed the replaced file's permissions"
+    );
     assert_eq!(
         names(dir.path())?,
         ["first.png", "out.png", "second.png"],
@@ -447,11 +455,12 @@ fn output_naming_an_input_is_refused_even_with_force() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (a, b) = small_pair(dir.path())?;
     let before = std::fs::read(&a)?;
-    let hard = dir.path().join("hard.png");
-    std::fs::hard_link(&a, &hard)?;
-    let mut targets = vec![a.clone(), hard];
+    let mut targets = vec![a.clone()];
     #[cfg(unix)]
     {
+        let hard = dir.path().join("hard.png");
+        std::fs::hard_link(&a, &hard)?;
+        targets.push(hard);
         let link = dir.path().join("link.png");
         std::os::unix::fs::symlink(&a, &link)?;
         targets.push(link);
@@ -528,7 +537,14 @@ fn failed_write_leaves_no_file() -> Result<()> {
         ["out.png"],
         "failed replace left a file"
     );
-    png_io::publish(&out, true, |mut file| Ok(file.write_all(b"new")?))?;
+    // A write inside another write's encoder, in the same folder.
+    let inner = dir.path().join("inner.png");
+    png_io::publish(&out, true, |mut file| {
+        png_io::publish(&inner, false, |mut file| Ok(file.write_all(b"inner")?))?;
+        Ok(file.write_all(b"new")?)
+    })?;
+    assert_eq!(std::fs::read(&inner)?, b"inner", "nested write");
+    std::fs::remove_file(&inner)?;
     assert_eq!(std::fs::read(&out)?, b"new", "replace did not write");
     assert_eq!(
         names(dir.path())?,
