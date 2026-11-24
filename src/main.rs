@@ -352,6 +352,8 @@ fn print_report(s: &Scanned) {
 mod tests {
     use super::{check_output, identity};
 
+    // Unix only: elsewhere an identity is a path, which a move changes.
+    #[cfg(unix)]
     #[test]
     fn an_input_moved_onto_the_output_is_refused() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

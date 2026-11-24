@@ -115,11 +115,16 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
             }
         }
     };
+    // Metadata goes through the handle that received the image, never the
+    // staging path, which someone sharing the folder could swap.
+    let staged = file
+        .try_clone()
+        .with_context(|| format!("opening {}", temp.display()))?;
     let written = write(file)
         .with_context(|| format!("writing {}", temp.display()))
         .and_then(|()| {
             if let Some(old) = &kept {
-                keep_access(&temp, old)
+                keep_access(&staged, old)
                     .with_context(|| format!("setting permissions on {}", temp.display()))?;
             }
             if replace {
@@ -141,20 +146,20 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
 // Gives the staged file the replaced file's group and mode. Where the group
 // cannot be kept, only the owner's bits are, so no one else gains access.
 #[cfg(unix)]
-fn keep_access(temp: &Path, old: &fs::Metadata) -> std::io::Result<()> {
+fn keep_access(staged: &File, old: &fs::Metadata) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let mut mode = old.mode() & 0o7777;
-    if fs::metadata(temp)?.gid() != old.gid()
-        && std::os::unix::fs::chown(temp, None, Some(old.gid())).is_err()
+    if staged.metadata()?.gid() != old.gid()
+        && std::os::unix::fs::fchown(staged, None, Some(old.gid())).is_err()
     {
         mode &= 0o700;
     }
-    fs::set_permissions(temp, fs::Permissions::from_mode(mode))
+    staged.set_permissions(fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
-fn keep_access(temp: &Path, old: &fs::Metadata) -> std::io::Result<()> {
-    fs::set_permissions(temp, old.permissions())
+fn keep_access(staged: &File, old: &fs::Metadata) -> std::io::Result<()> {
+    staged.set_permissions(old.permissions())
 }
 
 // Gives `temp` the name `path` only if no file has it.

@@ -33,7 +33,7 @@ Where two shots overlap, the lower shot takes over whole output rows from below 
 
 The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
 
-`stitch` keeps an existing file at the `-o` name and refuses, unless you pass `--force` to replace it. It never overwrites one of its inputs, even with `--force`, whether you name it directly, through a symlink, or by a different spelling of its name (on macOS and Linux, through a hard link too). A symlink at the output name is replaced, not written through, and a replaced file keeps its permissions. The image is written to a temporary file and renamed into place, so a failed run leaves no partial file.
+`stitch` keeps an existing file at the `-o` name and refuses, unless you pass `--force` to replace it. It never overwrites one of its inputs, even with `--force`, whether you name it directly, through a symlink, or by a different spelling of its name (on macOS and Linux, through a hard link or by moving it onto the output name during the run, too). A symlink at the output name is replaced, not written through, and a replaced file keeps its permissions. The image is written to a temporary file and renamed into place, so a failed run leaves no partial file.
 
 `--timings` prints the time spent decoding, matching, composing and encoding.
 
