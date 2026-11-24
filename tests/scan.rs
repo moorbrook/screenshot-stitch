@@ -351,6 +351,58 @@ fn duplicates_are_reported_not_joined() -> Result<()> {
     Ok(())
 }
 
+// Three shots join a fourth at one height. The middle one matches each of
+// the others well enough, the outer two do not match each other, and no
+// two are near duplicates. Which neighbours the layout check compares must
+// not follow the names, or a rename moves the group between ambiguous and
+// unjoinable.
+#[test]
+fn shots_at_one_height_are_checked_in_content_order() -> Result<()> {
+    let mut rng = Rng(23);
+    let content = page(&mut rng, W, 300, 16);
+    let other = page(&mut rng, W, 300, 17);
+    let below = crop(&content, 0, W, 90, H);
+    // A changed row near each edge keeps the pair's fixed-bar cut small.
+    let altered = |edges: [usize; 2], rows: std::ops::Range<usize>| {
+        let mut f = below.clone();
+        for y in rows.chain(edges) {
+            f[y].clone_from(&other[y]);
+        }
+        f
+    };
+    let (a, b, c) = (
+        altered([3, 136], 60..72),
+        below.clone(),
+        altered([4, 135], 100..112),
+    );
+    let top = crop(&content, 0, W, 0, H);
+    let disposition = |names: [&str; 3]| -> Result<(usize, usize, usize)> {
+        let report = scan(&sorted(vec![
+            shot(names[0], &a)?,
+            shot(names[1], &b)?,
+            shot(names[2], &c)?,
+            shot("z.png", &top)?,
+        ]))?;
+        Ok((
+            report.groups.len(),
+            report.ambiguous.len(),
+            report.unjoinable.len(),
+        ))
+    };
+    let first = disposition(["a.png", "b.png", "c.png"])?;
+    assert_eq!(
+        first,
+        disposition(["b.png", "a.png", "c.png"])?,
+        "renaming changed the disposition"
+    );
+    assert_eq!(
+        first,
+        disposition(["a.png", "c.png", "b.png"])?,
+        "renaming changed the disposition"
+    );
+    Ok(())
+}
+
 // Two near duplicates each match the other, so either could be kept: the
 // choice follows content, and swapping their names keeps the same image
 // (kata zeye).
