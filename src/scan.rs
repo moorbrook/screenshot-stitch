@@ -425,14 +425,7 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut dropped = vec![false; shots.len()];
     let mut sets = Vec::new();
     for mut ids in sizes {
-        let mut classes = identical_classes(shots, &mut ids);
-        // Content order, so the centre kept does not follow the names.
-        classes.sort_unstable_by(|x, y| {
-            shots[x[0]]
-                .signature
-                .content()
-                .cmp(shots[y[0]].signature.content())
-        });
+        let classes = identical_classes(shots, &mut ids);
         // One class needs no near-duplicate rows, but may hold copies.
         let found = if classes.len() == 1 {
             vec![(vec![0], Some(0))]
@@ -492,12 +485,16 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     (0..shots.len()).filter(|&i| !dropped[i]).collect()
 }
 
-/// Identical shots of `ids` as classes, each class in name order, so its
-/// first shot names it. Keyed by a hash of each shot's
-/// full-width row hashes and confirmed by one full comparison per member.
+/// Identical shots of `ids` as classes in content order, so the centre
+/// kept does not follow the names (kata zeye); each class is in name order,
+/// so its first shot names it. Keyed by a hash of each shot's full-width
+/// row hashes and confirmed by one full comparison per member. Content
+/// order compares that hash first: near copies share long runs of row
+/// sums, so comparing those first costs a scan of most of both.
 fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
     let content = |i: usize| shots[i].signature.content();
     let mut classes: Vec<Vec<usize>> = Vec::new();
+    let mut digests: Vec<u64> = Vec::new();
     let mut by_hash: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
     ids.sort_unstable();
     for &i in ids.iter() {
@@ -506,7 +503,8 @@ fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
         for y in 0..s.height() {
             s.prefix(y, s.width()).hash(&mut hasher);
         }
-        let candidates = by_hash.entry(hasher.finish()).or_default();
+        let digest = hasher.finish();
+        let candidates = by_hash.entry(digest).or_default();
         if let Some(&c) = candidates
             .iter()
             .find(|&&c| content(classes[c][0]) == content(i))
@@ -515,9 +513,14 @@ fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
         } else {
             candidates.push(classes.len());
             classes.push(vec![i]);
+            digests.push(digest);
         }
     }
-    classes
+    let mut keyed: Vec<(u64, Vec<usize>)> = digests.into_iter().zip(classes).collect();
+    keyed.sort_unstable_by(|(dx, x), (dy, y)| {
+        dx.cmp(dy).then_with(|| content(x[0]).cmp(content(y[0])))
+    });
+    keyed.into_iter().map(|(_, class)| class).collect()
 }
 
 /// The root of `x` in a union-find forest, halving paths on the way.
