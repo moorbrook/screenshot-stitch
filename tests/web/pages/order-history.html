@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!-- Order history for a monthly subscription: every card has the same
+     layout, the same item, the same buttons and the same status; only the
+     order date, number and total differ. No fixed elements. Shifting a shot
+     by one or two cards matches most rows, so the right overlap is the one
+     where the order numbers line up. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Your orders</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, sans-serif; color: #0f1111; background: #fff; }
+.site { height: 60px; background: #131921; color: #fff; display: flex; align-items: center; gap: 22px; padding: 0 22px; font-size: 14px; }
+.site b { font-size: 20px; }
+.site .q { flex: 1; height: 38px; border-radius: 6px; background: #fff; }
+.wrap { max-width: 980px; margin: 0 auto; padding: 22px 24px 80px; }
+h1 { font-size: 28px; font-weight: 400; margin: 6px 0 12px; }
+.tabs { display: flex; gap: 26px; border-bottom: 1px solid #ddd; margin-bottom: 14px; }
+.tabs span { padding: 8px 0; }
+.tabs span.on { border-bottom: 2px solid #e77600; font-weight: 700; }
+.order { border: 1px solid #d5d9d9; border-radius: 8px; margin: 0 0 18px; overflow: hidden; }
+.oh { display: grid; grid-template-columns: 150px 110px 1fr 230px; gap: 12px; background: #f0f2f2; padding: 12px 18px; font-size: 12px; color: #565959; border-bottom: 1px solid #d5d9d9; }
+.oh b { display: block; font-size: 14px; font-weight: 400; color: #0f1111; }
+.oh .r { text-align: right; }
+.ob { display: grid; grid-template-columns: 100px 1fr 230px; gap: 16px; padding: 16px 18px; }
+.st { grid-column: 1 / -1; font-size: 18px; font-weight: 700; margin-bottom: -6px; }
+.pic { width: 100px; height: 100px; border-radius: 6px; }
+.name { color: #007185; font-size: 15px; }
+.meta { color: #565959; margin: 4px 0 10px; }
+.btn { display: inline-block; border: 1px solid #d5d9d9; border-radius: 18px; padding: 5px 14px; margin-right: 8px; box-shadow: 0 2px 5px rgba(213,217,217,.5); }
+.btn.y { background: #ffd814; border-color: #fcd200; }
+.side .btn { display: block; text-align: center; margin: 0 0 8px; }
+.foot { text-align: center; color: #565959; margin-top: 26px; }
+</style></head><body>
+<div class="site"><b id="shop"></b><span>Deliver to <b id="city" style="font-size:14px"></b></span><span class="q"></span><span>Account</span><span>Returns &amp; Orders</span><span>Cart</span></div>
+<div class="wrap"><h1>Your Orders</h1><div class="tabs"><span class="on">Orders</span><span>Buy Again</span><span>Not Yet Shipped</span><span>Subscriptions</span></div><div id="list"></div><div class="foot" id="foot"></div></div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const $ = (id) => document.getElementById(id);
+
+$("shop").textContent = cap(coin());
+$("city").textContent = cap(coin());
+// One subscription item, delivered every month.
+const item = `${cap(coin())} ${words(2, 4)} filter cartridge, ${int(2, 6)}-pack`;
+const who = `${cap(coin())} ${cap(coin())}`;
+const h = int(0, 359);
+const pic = `background: radial-gradient(circle at 50% 35%, hsl(${h} 30% 92%) 0 22px, transparent 23px), linear-gradient(hsl(${h} 40% 70%), hsl(${h} 45% 45%))`;
+const base = int(1800, 4200);
+const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+let html = "", m = int(0, 11), y = 2026;
+for (let i = int(24, 30); i > 0; i--) {
+  const placed = `${months[m]} ${int(1, 28)}, ${y}`;
+  const total = (base + int(0, 60)) / 100;
+  const id = `${int(100, 999)}-${String(int(0, 9999999)).padStart(7, "0")}-${String(int(0, 9999999)).padStart(7, "0")}`;
+  html += `<div class="order"><div class="oh"><div>ORDER PLACED<b>${placed}</b></div><div>TOTAL<b>$${total.toFixed(2)}</b></div><div>SHIP TO<b>${who}</b></div><div class="r">ORDER # ${id}<b>View order details · Invoice</b></div></div>` +
+    `<div class="ob"><div class="st">Delivered</div><div class="pic" style="${pic}"></div><div><div class="name">${item}</div><div class="meta">Return window closed · Subscribe &amp; Save</div><span class="btn y">Buy it again</span><span class="btn">View your item</span></div>` +
+    `<div class="side"><span class="btn">Track package</span><span class="btn">Leave seller feedback</span><span class="btn">Write a product review</span></div></div></div>`;
+  if (--m < 0) { m = 11; y--; }
+}
+$("list").innerHTML = html;
+$("foot").textContent = "‹ Previous   1   2   3   Next ›";
+</script></body></html>

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<!-- News article under a translucent fixed header (data-fixed "header") that
+     blurs the text scrolling beneath it and carries a reading-progress bar
+     along its bottom edge, so the header's own rows differ in every shot. A
+     back-to-top button appears at the bottom right after the first screen
+     (data-fixed "footer"). Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Article</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 18px/1.65 Georgia, "DejaVu Serif", serif; color: #121212; background: #fff; padding-top: 56px; }
+#head { position: fixed; top: 0; left: 0; right: 0; height: 56px; background: rgba(255,255,255,.82); backdrop-filter: blur(6px); border-bottom: 1px solid rgba(0,0,0,.08); z-index: 9; }
+#head .in { display: flex; align-items: center; gap: 22px; height: 52px; padding: 0 28px; font: 14px system-ui, sans-serif; }
+#head b { font: 700 22px Georgia, serif; margin-right: auto; }
+#head .sub { background: #121212; color: #fff; padding: 5px 12px; border-radius: 3px; }
+#prog { height: 4px; background: #d0021b; width: 0; }
+#totop { position: fixed; right: 26px; bottom: 26px; width: 46px; height: 46px; border-radius: 50%; background: #121212; color: #fff; font: 22px/46px system-ui, sans-serif; text-align: center; display: none; z-index: 9; }
+.top { max-width: 1000px; margin: 0 auto; padding: 36px 24px 10px; }
+.sec { font: 700 13px system-ui, sans-serif; color: #d0021b; text-transform: uppercase; letter-spacing: .06em; }
+h1 { font-size: 48px; line-height: 1.1; margin: 10px 0 14px; max-width: 860px; }
+.dek { font-size: 22px; color: #555; max-width: 780px; margin: 0 0 18px; }
+.by { font: 14px system-ui, sans-serif; color: #555; border-top: 1px solid #e2e2e2; padding-top: 12px; }
+.lead { max-width: 1000px; margin: 16px auto 30px; padding: 0 24px; }
+.lead canvas { display: block; width: 100%; height: auto; }
+.cap { font: 13px system-ui, sans-serif; color: #666; margin-top: 6px; }
+article { max-width: 640px; margin: 0 auto; padding: 0 24px 140px; }
+article p:first-of-type::first-letter { float: left; font-size: 74px; line-height: 60px; padding: 6px 8px 0 0; font-weight: 700; }
+.pull { font-size: 28px; line-height: 1.3; font-weight: 700; border-top: 4px solid #121212; border-bottom: 1px solid #121212; padding: 16px 0; margin: 34px 0; }
+.box { background: #f6f3ee; padding: 16px 20px; margin: 30px 0; font: 15px/1.5 system-ui, sans-serif; }
+.box b { display: block; text-transform: uppercase; font-size: 12px; letter-spacing: .08em; margin-bottom: 6px; }
+h3 { font: 700 21px system-ui, sans-serif; margin: 36px 0 8px; }
+</style></head><body>
+<div id="head"><div class="in"><b id="paper"></b><span>World</span><span>Business</span><span>Science</span><span>Culture</span><span class="sub">Subscribe</span></div><div id="prog"></div></div>
+<div class="top"><div class="sec" id="sec"></div><h1 id="h1"></h1><p class="dek" id="dek"></p><div class="by" id="by"></div></div>
+<div class="lead"><canvas id="lead" width="952" height="520"></canvas><div class="cap" id="cap"></div></div>
+<article id="art"></article>
+<div id="totop">↑</div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+const $ = (id) => document.getElementById(id);
+
+$("paper").textContent = `The ${cap(coin())} ${pick(["Ledger", "Courier", "Dispatch", "Review"])}`;
+$("sec").textContent = pick(["Science", "Cities", "Climate", "Markets"]);
+$("h1").textContent = cap(words(6, 11));
+$("dek").textContent = sentence(14, 24);
+$("by").textContent = `By ${cap(coin())} ${cap(coin())} and ${cap(coin())} ${cap(coin())} · ${int(2, 9)} min read`;
+$("cap").textContent = sentence(8, 14) + ` Photo: ${cap(coin())} ${cap(coin())}`;
+// A seeded street scene: sky, blocks of buildings with windows, a road.
+const g = $("lead").getContext("2d");
+const hue = int(0, 359);
+const sky = g.createLinearGradient(0, 0, 0, 520);
+sky.addColorStop(0, `hsl(${hue} 50% 70%)`); sky.addColorStop(1, `hsl(${(hue + 30) % 360} 60% 90%)`);
+g.fillStyle = sky; g.fillRect(0, 0, 952, 520);
+for (let x = 0; x < 952;) {
+  const w = int(50, 130), h = int(120, 400);
+  g.fillStyle = `hsl(${int(0, 359)} 15% ${int(25, 55)}%)`; g.fillRect(x, 440 - h, w, h);
+  g.fillStyle = `hsl(50 80% ${int(60, 85)}%)`;
+  for (let wy = 450 - h; wy < 420; wy += 22) for (let wx = x + 8; wx < x + w - 12; wx += 18) if (rand() < 0.55) g.fillRect(wx, wy, 9, 12);
+  x += w + int(0, 8);
+}
+g.fillStyle = "#3a3a3a"; g.fillRect(0, 440, 952, 80);
+g.fillStyle = "#e8e8e8"; for (let x = int(0, 40); x < 952; x += 90) g.fillRect(x, 478, 48, 5);
+
+let a = "";
+for (let s = 0; s < int(7, 9); s++) {
+  if (s > 0 && rand() < 0.6) a += `<h3>${cap(words(2, 5))}</h3>`;
+  for (let k = int(2, 4); k > 0; k--) a += `<p>${para(3, 6)}</p>`;
+  const r = rand();
+  if (r < 0.3) a += `<div class="pull">“${sentence(10, 18)}”</div>`;
+  else if (r < 0.5) a += `<div class="box"><b>${words(1, 3)}</b>${para(2, 3)}</div>`;
+}
+$("art").innerHTML = a;
+
+$("head").dataset.fixed = "header";
+const totop = $("totop");
+totop.dataset.fixed = "footer";
+function onScroll() {
+  const max = document.documentElement.scrollHeight - innerHeight;
+  $("prog").style.width = `${max > 0 ? (100 * scrollY) / max : 0}%`;
+  totop.style.display = scrollY > innerHeight ? "block" : "none";
+}
+addEventListener("scroll", onScroll, { passive: true });
+onScroll();
+</script></body></html>
