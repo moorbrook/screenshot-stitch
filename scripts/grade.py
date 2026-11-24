@@ -22,7 +22,8 @@ Columns outside the crop of the shot a row comes from take stitch's
 background fill and are not judged.
 
 Verdicts: pass; refused-ok (refused an unfair case); MISS (refused a fair
-case); WRONG (an image for a must-refuse case, a size mismatch, more than
+case; marked borderline when the pair with least evidence has under twice
+MIN_INFORMATIVE rows, since fairness only approximates stitch's rules); WRONG (an image for a must-refuse case, a size mismatch, more than
 MAX_DIFF_SHARE of the unmasked rows differing, or a run of MAX_RUN CSS rows
 differing); error (stitch failed for another reason than refusing to join)."""
 
@@ -200,7 +201,9 @@ fair = (
 result.update(narrowest_uncovered=narrowest, least_informative=evidence, rows_never_shown=hidden_rows, fair=fair)
 
 if code != 0:
-    verdict("MISS" if fair else "refused-ok")
+    # Fairness approximates stitch's evidence rules; a MISS with little
+    # evidence is marked for a look before it counts against the stitcher.
+    verdict("MISS" if fair else "refused-ok", borderline=fair and evidence is not None and evidence < 2 * MIN_INFORMATIVE)
 
 # Expected image.
 x0 = min(t["left"] for t in shots)
