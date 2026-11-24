@@ -261,14 +261,15 @@ pub fn repeats(c: &Case) -> bool {
     c.cuts.len() >= 2 && Rng(c.seed ^ 0x9e37_79b9_7f4a_7c15).below(2) == 0
 }
 
-/// Lengthens the last cut so that it extends below the one above by at
-/// least their overlap, which leaves room to repeat the overlap at its
-/// bottom. The last cut has no cut below it, so the cuts stay in order.
+/// Lengthens the last cut so that it extends below the one above by more
+/// than their overlap, which leaves room to repeat the overlap at its bottom
+/// with a row above the copy that only the last shot shows. The last cut has
+/// no cut below it, so the cuts stay in order.
 pub fn make_room(c: &mut Case) {
     let n = c.cuts.len();
     let (a, b) = (c.cuts[n - 2].clone(), &mut c.cuts[n - 1]);
     let overlap = a.y + a.h - b.y;
-    b.h = b.h.max(a.y + a.h - b.y + overlap);
+    b.h = b.h.max(a.y + a.h - b.y + overlap + 1);
 }
 
 /// Makes the last two shots show the same passage at the same screen rows
@@ -294,5 +295,14 @@ pub fn repeat_passage(c: &Case, page: &mut Rows) {
     for k in 0..overlap {
         let passage: Vec<Pixel> = page[from + k][a.x..a.x + cols].to_vec();
         page[to + k][b.x..b.x + cols].copy_from_slice(&passage);
+    }
+    // The apparent bar is to end at the passage: the next rows inward, the
+    // upper shot's and the lower shot's, must differ, or the bar grows and
+    // the evidence left at the join shrinks. The lower shot's row there is
+    // below the upper shot, so changing it leaves the upper shot alone.
+    let (upper, lower) = if top { (a.y + overlap, b.y + overlap) } else { (a.y + a.h - overlap - 1, to - 1) };
+    if page[upper][a.x..a.x + cols] == page[lower][b.x..b.x + cols] {
+        let p = &mut page[lower][b.x];
+        *p = [p[0] ^ 0x55, p[1] ^ 0xaa, p[2], 255];
     }
 }

@@ -41,7 +41,7 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
     let mut duplicates: Vec<_> = r
         .duplicates
         .iter()
-        .map(|d| sets(&[std::slice::from_ref(&d.kept), &d.copies[..]].concat()))
+        .map(|d| (sets(&[std::slice::from_ref(&d.kept), &d.copies[..]].concat()), d.exact))
         .collect();
     duplicates.sort();
     let mut contained: Vec<_> =
