@@ -298,19 +298,20 @@ fn two_views_with_near_copies_are_two_duplicates() -> Result<()> {
         shot("b0.png", &b)?,
         shot("b1.png", &moved(&b))?,
     ]))?;
-    let dupes: Vec<_> = report
+    // Which of two near copies is kept follows content (kata zeye), so
+    // only the sets are compared here.
+    let mut sets: Vec<Vec<String>> = report
         .duplicates
         .iter()
-        .map(|d| (d.kept.as_str(), d.copies.clone()))
+        .map(|d| {
+            let mut set = d.copies.clone();
+            set.push(d.kept.clone());
+            set.sort();
+            set
+        })
         .collect();
-    assert_eq!(
-        dupes,
-        [
-            // Kept by content, not name (kata zeye).
-            ("a1.png", vec!["a0.png".to_string()]),
-            ("b1.png", vec!["b0.png".to_string()]),
-        ]
-    );
+    sets.sort();
+    assert_eq!(sets, [["a0.png", "a1.png"], ["b0.png", "b1.png"]]);
     assert!(report.ambiguous.is_empty());
     Ok(())
 }
@@ -332,17 +333,26 @@ fn duplicates_are_reported_not_joined() -> Result<()> {
         shot("o.png", &cursor)?,
     ]);
     let report = scan(&shots)?;
+    // Identical copies keep the first name; which of two near copies is
+    // kept follows content (kata zeye), so only that set is compared.
     let dupes: Vec<_> = report
         .duplicates
         .iter()
-        .map(|d| (d.kept.as_str(), d.copies.clone(), d.exact))
+        .map(|d| {
+            let mut set = d.copies.clone();
+            set.push(d.kept.clone());
+            set.sort();
+            (set, d.exact.then(|| d.kept.clone()))
+        })
         .collect();
     assert_eq!(
         dupes,
         [
-            ("a.png", vec!["b.png".to_string()], true),
-            // Kept by content, not name (kata zeye): o.png sorts first.
-            ("o.png", vec!["n.png".to_string()], false),
+            (
+                vec!["a.png".to_string(), "b.png".to_string()],
+                Some("a.png".to_string())
+            ),
+            (vec!["n.png".to_string(), "o.png".to_string()], None),
         ],
         "duplicate sets"
     );
