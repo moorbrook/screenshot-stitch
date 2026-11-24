@@ -93,6 +93,14 @@ pub fn publish(
         _ => Path::new("."),
     };
     let before = fs::symlink_metadata(path).ok();
+    // Never a pipe, device or folder: only a file or a symlink is replaced.
+    if let Some(entry) = before.as_ref().filter(|_| replace) {
+        ensure!(
+            entry.is_file() || entry.is_symlink(),
+            "{} is not a regular file; not replacing it",
+            path.display()
+        );
+    }
     let kept = before.as_ref().filter(|m| replace && m.is_file());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

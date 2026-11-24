@@ -99,10 +99,9 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     // Taken once: a file keeps its identity when it is moved, so an input
     // moved onto the output name while encoding is still recognised.
     let identities: Vec<_> = shots.iter().map(|s| identity(s)).collect();
-    check_output(output, shots, &identities, force)?;
     // --force replaces only a file that was there at this check; a name that
     // appears later is never written over.
-    let replace = force && std::fs::symlink_metadata(output).is_ok();
+    let replace = check_output(output, shots, &identities, force)?;
     let start = Instant::now();
     let inputs = shots
         .par_iter()
@@ -155,14 +154,15 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
 // Refuses before any decoding; `publish` refuses again if the name appears
 // meanwhile. Inputs are compared by file identity, so a symlink, a hard link
 // or another spelling on a case-insensitive file system is caught too.
+// Returns whether the output exists, so may be replaced.
 fn check_output(
     output: &Path,
     shots: &[PathBuf],
     inputs: &[Option<Identity>],
     force: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let Ok(entry) = std::fs::symlink_metadata(output) else {
-        return Ok(());
+        return Ok(false);
     };
     // --force replaces a file or a symlink, never a pipe, device or folder.
     ensure!(
@@ -187,7 +187,7 @@ fn check_output(
         "{} exists; not overwriting (pass --force to replace it)",
         output.display()
     );
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(unix)]
