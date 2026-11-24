@@ -8,13 +8,15 @@ Usage: grade.py <case dir> <expect: stitch|refuse> <stitched|refused|error> [sti
 
 Fairness: shots sorted down the page, each consecutive pair (a shot inside
 another adds nothing) must share MIN_UNCOVERED page rows that no header,
-footer or modal covers in either shot, and every page row in the shots' span
+footer or modal covers in either shot, MIN_INFORMATIVE of them carrying
+position by stitch's rule, and every page row in the shots' span
 must be shown in some shot outside its banners, headers, footers and modals.
 
 Expected image, over the union of the shots' regions: the page with its
 fixed elements hidden (truth.png), the header once from the topmost shot and
 the footer once from the bottommost. Side columns (and a visible scrollbar)
-are masked: their drawing rule is undecided (kata 5w25).
+are masked where a shot drew them: their drawing rule is undecided (kata
+5w25).
 
 Columns outside the crop of the shot a row comes from take stitch's
 background fill and are not judged.
@@ -33,6 +35,7 @@ import numpy as np
 from PIL import Image
 
 MIN_UNCOVERED = 30  # CSS rows
+MIN_INFORMATIVE = 6  # of those, rows that carry position (stitch needs 3)
 MAX_DIFF_SHARE = 0.02
 MAX_RUN = 12  # CSS rows: a differing block this tall is wrong
 BARS = {"header", "footer", "modal"}
@@ -87,9 +90,33 @@ def rows(shot: dict) -> tuple[int, int]:
     return shot["y"] + shot["top"], shot["y"] + shot["bottom"]
 
 
+truth = np.asarray(Image.open(case / f"{manifests[0].name.removesuffix('manifest.json')}truth.png").convert("RGB"), dtype=np.int16)
+
+
+def informative(lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
+    """Uncovered page rows lo..hi that carry position, by stitch's own rule:
+    not one colour over the shared columns, and not equal to the row above
+    or below."""
+    band = truth[max(lo - 1, 0) * s : (hi + 1) * s, x0 * s : x1 * s]
+    if band.shape[0] < 3 or band.shape[1] < 2:
+        return 0
+    flat = band.reshape(band.shape[0], -1)
+    uniform = (band == band[:, :1]).all(axis=(1, 2))
+    same_prev = np.zeros(len(flat), dtype=bool)
+    same_prev[1:] = (flat[1:] == flat[:-1]).all(axis=1)
+    same_next = np.zeros(len(flat), dtype=bool)
+    same_next[:-1] = same_prev[1:]
+    keep = ~uniform & ~same_prev & ~same_next
+    first = (lo - max(lo - 1, 0)) * s
+    rows_px = keep[first : first + (hi - lo) * s]
+    free_px = np.repeat(free, s)[: rows_px.size]
+    return int((rows_px & free_px).sum() // s)
+
+
 # Fairness.
 order = sorted(shots, key=lambda t: (rows(t)[0], -rows(t)[1]))
 narrowest = None
+evidence = None
 reach_shot = order[0]
 for t in order[1:]:
     if rows(t)[1] <= rows(reach_shot)[1]:
@@ -100,6 +127,9 @@ for t in order[1:]:
         free[max(a - lo, 0) : max(min(b, hi) - lo, 0)] = False
     n = int(free.sum())
     narrowest = n if narrowest is None else min(narrowest, n)
+    sx0, sx1 = max(t["left"], reach_shot["left"]), min(t["right"], reach_shot["right"])
+    k = informative(lo, hi, free, sx0, min(sx1, truth.shape[1] // s)) if hi > lo else 0
+    evidence = k if evidence is None else min(evidence, k)
     reach_shot = t
 y0 = min(rows(t)[0] for t in shots)
 y1 = max(rows(t)[1] for t in shots)
@@ -116,8 +146,14 @@ for t in shots:
         seen[max(c - a, 0) : max(min(d, b) - a, 0)] = False
     shown[a - y0 : b - y0] |= seen
 hidden_rows = int((~shown).sum())
-fair = narrowest is not None and narrowest >= MIN_UNCOVERED and hidden_rows == 0
-result.update(narrowest_uncovered=narrowest, rows_never_shown=hidden_rows, fair=fair)
+fair = (
+    narrowest is not None
+    and narrowest >= MIN_UNCOVERED
+    and evidence is not None
+    and evidence >= MIN_INFORMATIVE
+    and hidden_rows == 0
+)
+result.update(narrowest_uncovered=narrowest, least_informative=evidence, rows_never_shown=hidden_rows, fair=fair)
 
 if code != 0:
     verdict("MISS" if fair else "refused-ok")
@@ -126,7 +162,6 @@ if code != 0:
 x0 = min(t["left"] for t in shots)
 x1 = max(t["right"] for t in shots)
 H, W = (y1 - y0) * s, (x1 - x0) * s
-truth = np.asarray(Image.open(case / f"{manifests[0].name.removesuffix('manifest.json')}truth.png").convert("RGB"), dtype=np.int16)
 expected = np.zeros((H, W, 3), dtype=np.int16)
 mask = np.ones((H, W), dtype=bool)
 th, tw = truth.shape[:2]
@@ -159,10 +194,13 @@ for r in range(y0, y1):
         mask[(r - y0) * s : (r - y0 + 1) * s, (owner["right"] - x0) * s :] = False
 paste(first, "header")
 paste(last, "footer")
+# A side column is masked only where some shot drew it.
 for t in shots:
     for r in t["fixed"]:
-        if r["kind"] == "side":
-            mask[:, max((math.floor(r["x"]) - x0) * s, 0) : max((math.ceil(r["x"] + r["w"]) - x0) * s, 0)] = False
+        c = clip(t, r) if r["kind"] == "side" else None
+        if c is not None:
+            ra, rb, ca, cb = c
+            mask[(t["y"] + ra - y0) * s : (t["y"] + rb - y0) * s, (ca - x0) * s : (cb - x0) * s] = False
 
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
