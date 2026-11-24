@@ -3,6 +3,8 @@ use screenshot_stitch::scan::{Shot, scan};
 use screenshot_stitch::{Frame, Pixel, Signature, compose, plan, png_io};
 use std::process::Command;
 
+mod common;
+
 const BG: Pixel = [250, 250, 250, 255];
 
 struct Rng(u64);
@@ -54,7 +56,7 @@ fn crop(page: &Page, x: usize, w: usize, y: usize, h: usize) -> Vec<Vec<Pixel>> 
 fn shot(name: &str, rows: &[Vec<Pixel>]) -> Result<Shot> {
     Ok(Shot {
         name: name.into(),
-        signature: Signature::new(&frame(rows)?),
+        signature: Signature::new(&frame(rows)?)?,
     })
 }
 
@@ -369,6 +371,56 @@ fn two_continuations_are_ambiguous() -> Result<()> {
         named,
         [["b.png", "c.png", "a.png"]],
         "ambiguity names the fork"
+    );
+    Ok(())
+}
+
+#[test]
+fn oversized_png_is_unreadable_and_the_rest_still_groups() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut rng = Rng(37);
+    let content = page(&mut rng, W, 300, 21);
+    let meta = png_io::Metadata::default();
+    png_io::write(
+        &dir.path().join("one.png"),
+        &frame(&crop(&content, 0, W, 0, H))?,
+        &meta,
+    )?;
+    png_io::write(
+        &dir.path().join("two.png"),
+        &frame(&crop(&content, 0, W, 90, H))?,
+        &meta,
+    )?;
+    std::fs::write(
+        dir.path().join("tall.png"),
+        common::header_only_png(16384, 2_147_483_647),
+    )?;
+    let out = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .arg("scan")
+        .arg(dir.path())
+        .arg("--json")
+        .output()?;
+    assert!(
+        out.status.success(),
+        "scan failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(
+        json["unreadable"][0][0], "tall.png",
+        "oversized file listed"
+    );
+    assert!(
+        json["unreadable"][0][1]
+            .as_str()
+            .is_some_and(|why| why.contains("limit")),
+        "reason names the limit: {}",
+        json["unreadable"][0][1]
+    );
+    assert_eq!(
+        json["groups"][0]["shots"],
+        serde_json::json!(["one.png", "two.png"]),
+        "group"
     );
     Ok(())
 }

@@ -140,7 +140,10 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
             joins: vec![],
         });
     }
-    let signatures: Vec<_> = frames.par_iter().map(Signature::new).collect();
+    let signatures = frames
+        .par_iter()
+        .map(Signature::new)
+        .collect::<Result<Vec<_>>>()?;
     plan_signatures(&signatures)
 }
 
@@ -260,12 +263,27 @@ fn background(width: usize, rows: Range<usize>, pixel: impl Fn(usize, usize) -> 
 }
 
 /// # Errors
-/// Returns an error if the composed image exceeds available address space.
+/// Returns an error if the canvas exceeds four times the placed frames'
+/// pixels, or memory.
 pub fn compose(frames: &[Frame], plan: &Plan) -> Result<Frame> {
+    // Most of the canvas is drawn from the frames; the cap bounds the
+    // background a staircase of sideways shifts can add.
+    let placed = plan
+        .placements
+        .iter()
+        .map(|p| frames[p.frame].pixels.len())
+        .fold(0usize, usize::saturating_add);
     let size = plan
         .width
         .checked_mul(plan.height)
-        .ok_or_else(|| anyhow::anyhow!("canvas too large"))?;
+        .filter(|&size| size <= placed.saturating_mul(4))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "canvas {}x{} is over 4 times the {placed} pixels placed on it",
+                plan.width,
+                plan.height
+            )
+        })?;
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(size)?;
     pixels.resize(size, plan.background);

@@ -454,7 +454,7 @@ mod tests {
             .iter()
             .flat_map(|row| row[x..x + w].iter().copied())
             .collect();
-        Ok(Signature::new(&Frame::new(w, pixels)?))
+        Signature::new(&Frame::new(w, pixels)?)
     }
 
     fn both(a: &Signature, b: &Signature) -> Result<(Placements, Placements)> {

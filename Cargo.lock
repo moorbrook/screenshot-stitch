@@ -366,6 +366,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "clap",
+ "libc",
  "png",
  "rayon",
  "rustc-hash",

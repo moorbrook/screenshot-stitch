@@ -1,6 +1,7 @@
 //! Row signatures: everything the planner needs from a frame, without pixels.
 use crate::Frame;
 use crate::prefilter::Fingerprints;
+use anyhow::Result;
 use std::ops::Range;
 
 pub(crate) const BASE: u64 = 0x100_0000_01b3;
@@ -21,10 +22,14 @@ pub struct Signature {
 }
 
 impl Signature {
-    #[must_use]
-    pub fn new(frame: &Frame) -> Self {
+    /// # Errors
+    /// Returns an error if memory for the row sums cannot be reserved.
+    pub fn new(frame: &Frame) -> Result<Self> {
         let (width, height) = (frame.width(), frame.height());
-        let mut sums = vec![0u64; (width + 1) * height];
+        let size = (width + 1) * height;
+        let mut sums = Vec::new();
+        sums.try_reserve_exact(size)?;
+        sums.resize(size, 0u64);
         let mut hashes = [0u64; TILE];
         for top in (0..height).step_by(TILE) {
             let rows = TILE.min(height - top);
@@ -38,12 +43,12 @@ impl Signature {
                 }
             }
         }
-        Self {
+        Ok(Self {
             sums,
             height,
             width,
             fingerprints: Fingerprints::new(frame),
-        }
+        })
     }
     pub(crate) fn fingerprints(&self) -> &Fingerprints {
         &self.fingerprints
