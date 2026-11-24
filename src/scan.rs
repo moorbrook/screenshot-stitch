@@ -163,11 +163,15 @@ fn uncut_join(top: &Signature, below: &Signature, header: usize, footer: usize) 
 fn content_rank(shots: &[Shot], kept: &[usize]) -> Vec<usize> {
     let mut rank = vec![0; shots.len()];
     let mut by_content = kept.to_vec();
+    // By size first: ranks are compared only within one size.
+    let size = |i: usize| (shots[i].signature.width(), shots[i].signature.height());
     by_content.sort_unstable_by(|&i, &j| {
-        shots[i]
-            .signature
-            .content()
-            .cmp(shots[j].signature.content())
+        size(i).cmp(&size(j)).then_with(|| {
+            shots[i]
+                .signature
+                .content()
+                .cmp(shots[j].signature.content())
+        })
     });
     for (place, &i) in by_content.iter().enumerate() {
         rank[i] = place;
