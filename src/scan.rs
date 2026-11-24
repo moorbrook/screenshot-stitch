@@ -365,34 +365,10 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     }
     let mut sizes: Vec<_> = by_size.into_values().collect();
     sizes.sort_unstable();
-    let content = |i: usize| shots[i].signature.content();
     let mut dropped = vec![false; shots.len()];
     let mut sets = Vec::new();
     for mut ids in sizes {
-        // Identical shots first: classes in name order, each named by its
-        // first shot.
-        let mut classes: Vec<Vec<usize>> = Vec::new();
-        let mut by_hash: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
-        ids.sort_unstable();
-        for &i in &ids {
-            // Each row's hash over the full width: a short key that equal
-            // signatures share, confirmed by the full comparison below.
-            let mut hasher = rustc_hash::FxHasher::default();
-            let s = &shots[i].signature;
-            for y in 0..s.height() {
-                s.prefix(y, s.width()).hash(&mut hasher);
-            }
-            let candidates = by_hash.entry(hasher.finish()).or_default();
-            if let Some(&c) = candidates
-                .iter()
-                .find(|&&c| content(classes[c][0]) == content(i))
-            {
-                classes[c].push(i);
-            } else {
-                candidates.push(classes.len());
-                classes.push(vec![i]);
-            }
-        }
+        let classes = identical_classes(shots, &mut ids);
         let n = classes.len();
         let near_pair = |i: usize, j: usize| {
             near_duplicate(
@@ -400,26 +376,30 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
                 &shots[classes[j][0]].signature,
             )
         };
-        let mut near = vec![vec![false; n]; n];
-        for j in 1..n {
-            near[0][j] = near_pair(0, j);
-            near[j][0] = near[0][j];
-        }
+        let first: Vec<bool> = (0..n).map(|j| j == 0 || near_pair(0, j)).collect();
         // When the first class matches every other, the bucket is one cluster
         // and that class is its first-named centre, whatever the rest do, so
-        // the other pairs need no comparison.
-        if !near[0].iter().skip(1).all(|&m| m) {
-            for i in 1..n {
-                for j in i + 1..n {
+        // the other pairs need no comparison and no relation is stored.
+        let near = if first.iter().all(|&m| m) {
+            None
+        } else {
+            let mut near = vec![vec![false; n]; n];
+            for j in 1..n {
+                (near[0][j], near[j][0]) = (first[j], first[j]);
+                for i in 1..j {
                     near[i][j] = near_pair(i, j);
                     near[j][i] = near[i][j];
                 }
             }
-        }
+            Some(near)
+        };
         // Near duplicates need not chain (A nearly B, B nearly C, A not
         // nearly C), so a cluster collapses onto a class that matches every
         // other class, the first by name; without one it is ambiguous.
-        for cluster in clusters(&near) {
+        let found = near
+            .as_ref()
+            .map_or_else(|| vec![(0..n).collect()], |m| clusters(m));
+        for cluster in found {
             let members: Vec<usize> = cluster
                 .iter()
                 .flat_map(|&c| classes[c].iter().copied())
@@ -430,7 +410,10 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
             let center = cluster
                 .iter()
                 .copied()
-                .filter(|&c| cluster.iter().all(|&o| o == c || near[c][o]))
+                .filter(|&c| {
+                    near.as_ref()
+                        .is_none_or(|m| cluster.iter().all(|&o| o == c || m[c][o]))
+                })
                 .min_by_key(|&c| classes[c][0]);
             for &m in &members {
                 dropped[m] = true;
@@ -462,6 +445,34 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     sets.sort_unstable_by(|x, y| x.kept.cmp(&y.kept));
     report.duplicates = sets;
     (0..shots.len()).filter(|&i| !dropped[i]).collect()
+}
+
+/// Identical shots of `ids` as classes in name order, each class in name
+/// order, so its first shot names it. Keyed by a hash of each shot's
+/// full-width row hashes and confirmed by one full comparison per member.
+fn identical_classes(shots: &[Shot], ids: &mut [usize]) -> Vec<Vec<usize>> {
+    let content = |i: usize| shots[i].signature.content();
+    let mut classes: Vec<Vec<usize>> = Vec::new();
+    let mut by_hash: FxHashMap<u64, Vec<usize>> = FxHashMap::default();
+    ids.sort_unstable();
+    for &i in ids.iter() {
+        let mut hasher = rustc_hash::FxHasher::default();
+        let s = &shots[i].signature;
+        for y in 0..s.height() {
+            s.prefix(y, s.width()).hash(&mut hasher);
+        }
+        let candidates = by_hash.entry(hasher.finish()).or_default();
+        if let Some(&c) = candidates
+            .iter()
+            .find(|&&c| content(classes[c][0]) == content(i))
+        {
+            classes[c].push(i);
+        } else {
+            candidates.push(classes.len());
+            classes.push(vec![i]);
+        }
+    }
+    classes
 }
 
 /// Connected components of the relation `same`, each in index order.
