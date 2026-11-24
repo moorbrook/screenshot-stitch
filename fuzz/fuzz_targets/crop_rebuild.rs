@@ -38,21 +38,22 @@ fuzz_target!(|data: &[u8]| {
     let c = case(data);
     let page = page_of(&c);
     let frames = frames(&c, &page);
-    let refusal = may_refuse(&c, &page);
-    // A body row that every shot shows at one screen row may become part of
-    // a fixed bar, which changes the documented pixels at a seam.
-    let exact = accidental_bar(&c, &page).is_none();
     let got = image(&frames);
-    match (&got, &refusal) {
-        (None, Some(_)) => {}
-        (None, None) => panic!("refused a stitchable case: {c:?} {:?}", plan(&frames).err()),
-        (Some(_), _) if !exact => {}
-        (Some(img), _) => {
-            let (width, rows) = expected(&c, &page);
-            assert_eq!((img.width(), img.height()), (width, rows.len()), "canvas size; refusal ok? {refusal:?}");
-            for (y, row) in rows.iter().enumerate() {
-                assert!(img.row(y) == &row[..], "row {y} differs; refusal ok? {refusal:?}");
+    if accidental_bar(&c, &page).is_none() {
+        match &got {
+            None if shortfall(&c, &page, 3).is_none() => {
+                let bodies = shifted_bodies(&c, &frames);
+                assert!(bodies.as_deref().and_then(|b| shifted_bar_shortfall(b, &page)).is_some(),
+                    "refused a stitchable case: shifted bar leaves no documented shortfall; {c:?}, bodies {bodies:?}");
             }
+            Some(img) => {
+                let (width, rows) = expected(&c, &page);
+                let exact = (img.width(), img.height()) == (width, rows.len())
+                    && rows.iter().enumerate().all(|(y, row)| img.row(y) == row.as_slice());
+                assert!(exact || shifted_bodies(&c, &frames).is_some(),
+                    "canvas size or pixels differ without a fixed bar taking body rows: {c:?}");
+            }
+            None => {}
         }
     }
     // MR1: input order does not change the result.

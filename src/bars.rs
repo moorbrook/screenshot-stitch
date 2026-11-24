@@ -62,7 +62,8 @@ pub(crate) fn fixed_header_footer(frames: &[&Signature]) -> (usize, usize) {
 
 /// Each frame's fixed header and footer rows: the shifted bars where every
 /// frame shows one, otherwise the aligned bars.
-pub(crate) fn fixed_bars(frames: &[&Signature]) -> Vec<(usize, usize)> {
+#[must_use]
+pub fn fixed_bars(frames: &[&Signature]) -> Vec<(usize, usize)> {
     let n = frames.len();
     if n < 2 {
         return vec![(0, 0); n];
