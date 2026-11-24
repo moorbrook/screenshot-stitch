@@ -110,10 +110,10 @@ for (let i = int(5, 7); i > 0; i--) r += `<div class="qa"><b>${cap(words(4, 8))}
 r += `</section><footer><div><b>${brand}</b><br>${sentence(6, 10)}</div>${Array.from({ length: 3 }, () => `<div><b>${cap(coin())}</b><br>${Array.from({ length: 4 }, () => cap(words(1, 2))).join("<br>")}</div>`).join("")}</footer>`;
 $("rest").innerHTML = r;
 
-// The compact bar shows once the hero's own nav has scrolled out.
-const bar = $("bar");
+// The compact bar shows once the whole hero has scrolled out.
+const bar = $("bar"), hero = $("hero");
 bar.dataset.fixed = "header";
-function compact() { bar.style.display = scrollY > 640 ? "flex" : "none"; }
+function compact() { bar.style.display = hero.getBoundingClientRect().bottom <= 0 ? "flex" : "none"; }
 addEventListener("scroll", compact, { passive: true });
 compact();
 </script></body></html>
