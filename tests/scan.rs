@@ -598,6 +598,43 @@ fn split_fork_covers_both_branches_separately_under_renaming() -> Result<()> {
 }
 
 #[test]
+fn bounded_part_search_keeps_its_cover_and_reports_the_limit() -> Result<()> {
+    let row = |y: u16| {
+        let [hi, lo] = y.to_be_bytes();
+        (0..48).map(|x| [x, hi, lo, 255]).collect::<Vec<_>>()
+    };
+    let mut shots = Vec::new();
+    for start in [0, 20, 40, 60] {
+        let rows: Page = (start..start + 80).map(row).collect();
+        shots.push(shot(&format!("base-{start:02}"), &rows)?);
+    }
+    // Only the last base shot can precede either continuation.
+    for start in [1000, 2000] {
+        let rows: Page = (120..140).chain(start..start + 60).map(row).collect();
+        shots.push(shot(&format!("fork-{start}"), &rows)?);
+    }
+    let report = screenshot_stitch::scan::parts(&shots, 12)?;
+    let mut placed: Vec<_> = report.groups.iter().flat_map(|g| &g.shots).collect();
+    placed.sort();
+    placed.dedup();
+    assert_eq!(
+        placed.len(),
+        5,
+        "keep the five-shot cover at the search limit"
+    );
+    assert!(
+        report
+            .ambiguous
+            .iter()
+            .any(|a| a.reason.contains("search reached its limit")
+                && a.shots.len() == shots.len()
+                && shots.iter().all(|s| a.shots.contains(&s.name))),
+        "name the component that reached the part search limit"
+    );
+    Ok(())
+}
+
+#[test]
 fn two_continuations_are_ambiguous() -> Result<()> {
     let mut rng = Rng(23);
     let content = page(&mut rng, W, 300, 17);
