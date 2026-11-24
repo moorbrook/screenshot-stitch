@@ -12,7 +12,7 @@
 mod engine;
 #[cfg(not(feature = "afl"))]
 use engine::fuzz_target;
-use screenshot_stitch::Signature;
+use screenshot_stitch::{Frame, Signature};
 use screenshot_stitch::scan::{Report, Shot, scan};
 
 #[path = "gen.rs"]
@@ -37,11 +37,12 @@ fn canonical(r: &Report, index: &dyn Fn(&str) -> usize) -> String {
         })
         .collect();
     groups.sort();
-    // Which of several equal copies is kept may follow the names.
+    // The kept shot is compared too: among near duplicates content picks it
+    // (kata zeye), and identical copies share one index.
     let mut duplicates: Vec<_> = r
         .duplicates
         .iter()
-        .map(|d| (sets(&[std::slice::from_ref(&d.kept), &d.copies[..]].concat()), d.exact))
+        .map(|d| (index(&d.kept), sets(&[std::slice::from_ref(&d.kept), &d.copies[..]].concat()), d.exact))
         .collect();
     duplicates.sort();
     let mut contained: Vec<_> =
@@ -75,7 +76,21 @@ fuzz_target!(|data: &[u8]| {
     if repeated {
         repeat_passage(&c, &mut page);
     }
-    let frames = frames(&c, &page);
+    let mut frames = frames(&c, &page);
+    // In one case of two, a near duplicate of one shot: the same frame with
+    // one pixel changed in its middle row, as a moved cursor leaves it. Each
+    // of the two then matches the other, so either could be kept.
+    // The last byte decides, so that the short inputs libFuzzer starts
+    // from reach this case too.
+    if let Some(&last) = data.last().filter(|&&b| b % 2 == 0) {
+        let source = &frames[usize::from(last / 2) % frames.len()];
+        let (w, h) = (source.width(), source.height());
+        let mut pixels: Vec<_> = (0..h).flat_map(|y| source.row(y).to_vec()).collect();
+        let x = data.len() % w;
+        let p = &mut pixels[h / 2 * w + x];
+        *p = if *p == [1, 2, 3, 255] { [3, 2, 1, 255] } else { [1, 2, 3, 255] };
+        frames.push(Frame::new(w, pixels).expect("near copy"));
+    }
     let omit = scan_may_omit(&c, &page);
     let n = frames.len();
     // Two namings: shot i is "s{i}", or a permutation drawn from the bytes.
@@ -142,14 +157,7 @@ fuzz_target!(|data: &[u8]| {
         }
         seen.push(canonical(report, &canon));
     }
-    // Which of several near duplicates is kept follows the names (kata
-    // zeye), and the kept one can differ in rows a join uses, so with a near
-    // duplicate set only membership is compared.
-    let near = reports.iter().any(|(_, r)| r.duplicates.iter().any(|d| !d.exact));
-    if near {
-        let duplicate_sets = |s: &str| s.lines().filter(|l| l.starts_with("duplicates")).collect::<Vec<_>>().join("\n");
-        assert_eq!(duplicate_sets(&seen[0]), duplicate_sets(&seen[1]), "renaming changed the duplicate sets");
-    } else {
-        assert_eq!(seen[0], seen[1], "renaming changed the report");
-    }
+    // Which near duplicate is kept follows content (kata zeye), so
+    // renaming changes nothing but the names.
+    assert_eq!(seen[0], seen[1], "renaming changed the report");
 });
