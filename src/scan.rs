@@ -8,6 +8,7 @@ use anyhow::Result;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
@@ -633,7 +634,11 @@ fn union_find(n: usize, mut linked: impl FnMut(usize, usize) -> bool) -> Vec<Vec
 /// can fill a whole block.
 struct NearRows<'a> {
     sig: &'a Signature,
-    telling: Vec<bool>,
+    /// Rows that are neither equal to a neighbour nor repeated more than 32
+    /// times.
+    candidate: Vec<bool>,
+    /// Whether each row is one colour, once a pair has asked.
+    uniform: Vec<Cell<Option<bool>>>,
     blocks: Vec<u64>,
     stripes: Vec<u64>,
 }
@@ -658,14 +663,17 @@ impl<'a> NearRows<'a> {
         for y in 0..height {
             *counts.entry(sig.prefix(y, width)).or_insert(0) += 1;
         }
-        let telling = (0..height)
+        // The parts of "telling" that hashes decide; whether a row is one
+        // colour is a scan of its pixels, left until a pair needs it.
+        let candidate = (0..height)
             .map(|y| {
                 let row = sig.prefix(y, width);
                 let stationary = (y > 0 && sig.prefix(y - 1, width) == row)
                     || (y + 1 < height && sig.prefix(y + 1, width) == row);
-                !stationary && counts[&row] <= 32 && !sig.uniform_prefix(y, width)
+                !stationary && counts[&row] <= 32
             })
             .collect();
+        let uniform = vec![Cell::new(None); height];
         let count = near_limit(height) + 1;
         // Where block `b` starts, in u64 so that `b * height` cannot
         // overflow a 32-bit usize; the result is at most `height`.
@@ -687,10 +695,24 @@ impl<'a> NearRows<'a> {
             .collect();
         Self {
             sig,
-            telling,
+            candidate,
+            uniform,
             blocks,
             stripes,
         }
+    }
+
+    /// Whether row `y` is telling.
+    fn telling(&self, y: usize) -> bool {
+        if !self.candidate[y] {
+            return false;
+        }
+        let uniform = self.uniform[y].get().unwrap_or_else(|| {
+            let uniform = self.sig.uniform_prefix(y, self.sig.width());
+            self.uniform[y].set(Some(uniform));
+            uniform
+        });
+        !uniform
     }
 }
 
@@ -699,7 +721,7 @@ impl<'a> NearRows<'a> {
 /// only if it is telling in either shot. Past [`near_limit`] unequal rows
 /// there is no match.
 fn near_rule(a: &NearRows, b: &NearRows, equal: impl Fn(usize) -> bool) -> bool {
-    let height = a.telling.len();
+    let height = a.candidate.len();
     let limit = near_limit(height);
     let (mut same, mut informative, mut differ) = (0, 0, 0);
     for y in 0..height {
@@ -710,7 +732,7 @@ fn near_rule(a: &NearRows, b: &NearRows, equal: impl Fn(usize) -> bool) -> bool 
                 return false;
             }
         }
-        if !equal || a.telling[y] || b.telling[y] {
+        if !equal || a.telling(y) || b.telling(y) {
             informative += 1;
             same += usize::from(equal);
         }
@@ -1079,7 +1101,8 @@ mod tests {
     }
 
     /// Every symmetric relation on up to six classes, with `possible` equal
-    /// to `near`, always true, and a strict superset, with and without the
+    /// to `near`, always true, and a strict superset; with no keys, a key per
+    /// edge of `near`, and one key for all before those; with and without the
     /// first class's row given: the same clusters and centres as the
     /// definition.
     #[test]
@@ -1089,30 +1112,29 @@ mod tests {
                 .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
                 .collect();
             for bits in 0u32..1 << pairs.len() {
-                let near = |i: usize, j: usize| {
-                    let (a, b) = (i.min(j), i.max(j));
-                    pairs
-                        .iter()
-                        .position(|&p| p == (a, b))
-                        .is_some_and(|k| bits >> k & 1 == 1)
-                };
+                let mut adjacent = vec![false; n * n];
+                for (k, &(i, j)) in pairs.iter().enumerate() {
+                    let linked = bits >> k & 1 == 1;
+                    (adjacent[i * n + j], adjacent[j * n + i]) = (linked, linked);
+                }
+                let near = |i: usize, j: usize| adjacent[i * n + j];
                 let expected = reference(n, &near);
                 let superset = |i: usize, j: usize| near(i, j) || (i + j).is_multiple_of(3);
                 let possibles: [&dyn Fn(usize, usize) -> bool; 3] =
                     [&near, &|_, _| true, &superset];
                 let ids: Vec<usize> = (0..n).collect();
                 // One key per edge of `near`, and one key for all.
-                let edges = |c: usize| {
-                    let linked = |&(i, j): &(usize, usize)| (i == c || j == c) && near(i, j);
-                    (0u64..)
-                        .zip(&pairs)
-                        .filter(|(_, p)| linked(p))
-                        .map(|(k, _)| k)
-                        .collect()
-                };
+                let mut edge_keys: Vec<Vec<u64>> = vec![Vec::new(); n];
+                for (k, &(i, j)) in (0u64..).zip(&pairs) {
+                    if near(i, j) {
+                        edge_keys[i].push(k);
+                        edge_keys[j].push(k);
+                    }
+                }
+                let edges = |c: usize| edge_keys[c].clone();
                 let shared = |_: usize| vec![0];
-                let keyings: [&[&dyn Fn(usize) -> Vec<u64>]; 4] =
-                    [&[], &[&edges], &[&shared], &[&shared, &edges]];
+                let keyings: [&[&dyn Fn(usize) -> Vec<u64>]; 3] =
+                    [&[], &[&edges], &[&shared, &edges]];
                 for possible in possibles {
                     for keyings in keyings {
                         for known in [false, true] {
@@ -1161,6 +1183,40 @@ mod tests {
         assert!(near_duplicate(&ra, &rb));
         assert!(ra.blocks.iter().any(|k| rb.blocks.contains(k)));
         assert!(ra.stripes.iter().any(|k| rb.stripes.contains(k)));
+        Ok(())
+    }
+
+    /// Rows of one colour are not evidence even when each has its own
+    /// colour, so neither the neighbour nor the repeat rule removes them:
+    /// shots that share 90 such rows and 3 of 10 text rows are not near,
+    /// while sharing 9 of the 10 is.
+    #[test]
+    fn distinct_solid_rows_do_not_make_near_duplicates() -> anyhow::Result<()> {
+        let (width, height): (usize, usize) = (16, 100);
+        // Text rows from `changed` on differ from the original.
+        let frame = |changed: usize| {
+            let pixels = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let shade = u8::try_from(y * 2).unwrap_or(0);
+                    if !y.is_multiple_of(10) {
+                        return [shade, 0, 255 - shade, 255];
+                    }
+                    let salt = usize::from(y >= changed);
+                    let v = u8::try_from((x * 31 + y * 17 + salt * 101) % 251).unwrap_or(0);
+                    [v, v.wrapping_mul(3), v.wrapping_add(7), 255]
+                })
+                .collect();
+            Frame::new(width, pixels)
+        };
+        let original = Signature::new(&frame(height)?)?;
+        let seven = Signature::new(&frame(30)?)?;
+        let one = Signature::new(&frame(90)?)?;
+        let rows = NearRows::new(&original);
+        assert!(!near_duplicate(&rows, &NearRows::new(&seven)));
+        // One differing text row of ten is within the rule, so the refusal
+        // above comes from the text rows.
+        assert!(near_duplicate(&rows, &NearRows::new(&one)));
         Ok(())
     }
 }
