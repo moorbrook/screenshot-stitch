@@ -1,13 +1,13 @@
 //! PNG boundary, including the colour profile and physical pixel dimensions.
 use crate::Frame;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use png::{
     BitDepth, ColorType, Compression, Decoder, Encoder, Info, PixelDimensions, SrgbRenderingIntent,
 };
 use std::{
     borrow::Cow,
-    fs::File,
-    io::{BufReader, BufWriter, Write},
+    fs::{self, File, OpenOptions},
+    io::{BufReader, BufWriter, ErrorKind, Write},
     path::Path,
 };
 
@@ -62,10 +62,55 @@ pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
 /// # Errors
 /// Reports unsupported dimensions, encoding failures and file write errors.
 pub fn write(path: &Path, frame: &Frame, metadata: &Metadata) -> Result<()> {
-    write_to(File::create(path)?, frame, metadata)
+    publish(path, true, |file| write_to(file, frame, metadata))
 }
 
-/// Writes into an already opened file, so a caller can open it exclusively.
+/// Creates `path` by writing into a new temporary file beside it, then
+/// linking that file to `path`, which fails if the name exists, or with
+/// `replace` renaming it over `path`. A failed write leaves nothing under
+/// `path`, and neither step writes through a symlink at `path`: a rename
+/// replaces the link itself.
+/// # Errors
+/// Reports an existing `path` (unless `replace`), and errors from creating
+/// the temporary file, from `write`, and from linking or renaming.
+pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()>) -> Result<()> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    // Short, so a long output name cannot push it past a 255-byte name limit.
+    let temp = dir.join(format!(".stitch-{}.tmp", std::process::id()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .with_context(|| format!("creating {}", temp.display()))?;
+    let written = write(file)
+        .with_context(|| format!("writing {}", temp.display()))
+        .and_then(|()| {
+            let placed = if replace {
+                fs::rename(&temp, path)
+            } else {
+                fs::hard_link(&temp, path)
+            };
+            placed.map_err(|err| {
+                if err.kind() == ErrorKind::AlreadyExists {
+                    anyhow!("{} exists; not overwriting", path.display())
+                } else {
+                    anyhow::Error::new(err).context(format!("creating {}", path.display()))
+                }
+            })
+        });
+    if !(replace && written.is_ok()) {
+        let removed =
+            fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()));
+        written?;
+        removed?;
+    }
+    Ok(())
+}
+
+/// Writes into an already opened file.
 /// # Errors
 /// Reports unsupported dimensions, encoding failures and file write errors.
 pub fn write_to(file: File, frame: &Frame, metadata: &Metadata) -> Result<()> {

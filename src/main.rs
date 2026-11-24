@@ -16,9 +16,13 @@ use std::{
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Output PNG for the joined image.
+    /// Output PNG for the joined image. An existing file is kept unless
+    /// --force is given; an input is never overwritten.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Replace an existing output file.
+    #[arg(long)]
+    force: bool,
     /// Print decode, match, compose and encode times.
     #[arg(long)]
     timings: bool,
@@ -62,12 +66,13 @@ fn main() -> Result<()> {
                 bail!("give -o <output.png> and the screenshots, or `stitch scan <dir>`");
             };
             ensure!(!args.shots.is_empty(), "no screenshots given");
-            run_stitch(&output, &args.shots, args.timings)
+            run_stitch(&output, &args.shots, args.force, args.timings)
         }
     }
 }
 
-fn run_stitch(output: &Path, shots: &[PathBuf], timings: bool) -> Result<()> {
+fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> Result<()> {
+    check_output(output, shots, force)?;
     let start = Instant::now();
     let inputs = shots
         .par_iter()
@@ -90,8 +95,9 @@ fn run_stitch(output: &Path, shots: &[PathBuf], timings: bool) -> Result<()> {
     let matched = Instant::now();
     let image = compose(&frames, &layout)?;
     let composed = Instant::now();
-    png_io::write(output, &image, &metadata[0])
-        .with_context(|| format!("writing {}", output.display()))?;
+    png_io::publish(output, force, |file| {
+        png_io::write_to(file, &image, &metadata[0])
+    })?;
     let end = Instant::now();
     if timings {
         eprintln!(
@@ -104,6 +110,43 @@ fn run_stitch(output: &Path, shots: &[PathBuf], timings: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+// Refuses before any decoding; `publish` refuses again if the name appears
+// meanwhile. Inputs are compared by file identity, so a symlink, a hard link
+// or another spelling on a case-insensitive file system is caught too.
+fn check_output(output: &Path, shots: &[PathBuf], force: bool) -> Result<()> {
+    if std::fs::symlink_metadata(output).is_err() {
+        return Ok(());
+    }
+    let target = identity(output);
+    if let Some(shot) = shots
+        .iter()
+        .find(|s| target.is_some() && identity(s) == target)
+    {
+        bail!(
+            "{} is the input {}; not overwriting it",
+            output.display(),
+            shot.display()
+        );
+    }
+    ensure!(
+        force,
+        "{} exists; not overwriting (pass --force to replace it)",
+        output.display()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 #[derive(Serialize)]
@@ -184,28 +227,10 @@ fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
         .file_stem()
         .map_or_else(|| "group".into(), |s| s.to_string_lossy().into_owned());
     let path = out.join(format!("{stem}-stitched.png"));
-    // Encode into a temporary file, then link it to the final name: the link
-    // fails if that name exists, so two scans never overwrite each other's
-    // output, and a failed encode leaves no partial file under the name.
-    // Short, so a long stem cannot push it past a 255-byte name limit.
-    let temp = out.join(format!(".stitch-{}.tmp", std::process::id()));
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .with_context(|| format!("creating {}", temp.display()))?;
-    let written = png_io::write_to(file, &image, &metadata[0])
-        .with_context(|| format!("writing {}", temp.display()))
-        .and_then(|()| {
-            std::fs::hard_link(&temp, &path).with_context(|| {
-                format!(
-                    "{} exists or cannot be created; not overwriting",
-                    path.display()
-                )
-            })
-        });
-    std::fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()))?;
-    written?;
+    // Never replaces: two scans never overwrite each other's output.
+    png_io::publish(&path, false, |file| {
+        png_io::write_to(file, &image, &metadata[0])
+    })?;
     eprintln!("wrote {}", path.display());
     Ok(())
 }

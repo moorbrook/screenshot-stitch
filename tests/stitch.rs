@@ -334,3 +334,206 @@ fn colliding_rows_are_not_a_fixed_header() -> Result<()> {
     );
     Ok(())
 }
+
+fn stitch(args: &[&std::ffi::OsStr]) -> Result<std::process::Output> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .args(args)
+        .output()?)
+}
+
+// Two shots that join to a 12-row image, as first.png and second.png.
+fn small_pair(dir: &Path) -> Result<(PathBuf, PathBuf)> {
+    let a = dir.join("first.png");
+    let b = dir.join("second.png");
+    let meta = png_io::Metadata::default();
+    png_io::write(&a, &lines(&[1, 0, 0, 0, 2, 0, 3, 0, 4, 0])?, &meta)?;
+    png_io::write(&b, &lines(&[2, 0, 3, 0, 4, 0, 8, 0])?, &meta)?;
+    Ok((a, b))
+}
+
+fn names(dir: &Path) -> Result<Vec<String>> {
+    let mut names = std::fs::read_dir(dir)?
+        .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<Vec<_>>>()?;
+    names.sort();
+    Ok(names)
+}
+
+#[test]
+fn existing_output_is_kept_unless_forced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let out = dir.path().join("out.png");
+    std::fs::write(&out, b"keep")?;
+    let refused = stitch(&["-o".as_ref(), out.as_ref(), a.as_ref(), b.as_ref()])?;
+    let msg = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && msg.contains("out.png") && msg.contains("exists"),
+        "existing output overwritten or not named: {msg}"
+    );
+    assert_eq!(std::fs::read(&out)?, b"keep", "refusal changed the file");
+    assert_eq!(
+        names(dir.path())?,
+        ["first.png", "out.png", "second.png"],
+        "refusal left a file behind"
+    );
+    let forced = stitch(&[
+        "--force".as_ref(),
+        "-o".as_ref(),
+        out.as_ref(),
+        a.as_ref(),
+        b.as_ref(),
+    ])?;
+    assert!(
+        forced.status.success(),
+        "--force refused: {}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(png_io::read(&out)?.0.height(), 12, "forced output height");
+    assert_eq!(
+        names(dir.path())?,
+        ["first.png", "out.png", "second.png"],
+        "forced write left a temporary file"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn output_symlink_is_replaced_not_written_through() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let precious = dir.path().join("precious.txt");
+    std::fs::write(&precious, b"precious")?;
+    let link = dir.path().join("link.png");
+    std::os::unix::fs::symlink(&precious, &link)?;
+    let refused = stitch(&["-o".as_ref(), link.as_ref(), a.as_ref(), b.as_ref()])?;
+    assert!(
+        !refused.status.success(),
+        "wrote through a symlink without --force"
+    );
+    assert_eq!(
+        std::fs::read(&precious)?,
+        b"precious",
+        "symlink target changed"
+    );
+    let forced = stitch(&[
+        "--force".as_ref(),
+        "-o".as_ref(),
+        link.as_ref(),
+        a.as_ref(),
+        b.as_ref(),
+    ])?;
+    assert!(forced.status.success(), "--force onto a symlink refused");
+    assert_eq!(
+        std::fs::read(&precious)?,
+        b"precious",
+        "--force wrote through the symlink"
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)?.file_type().is_file(),
+        "--force left the symlink in place"
+    );
+    assert_eq!(
+        png_io::read(&link)?.0.height(),
+        12,
+        "replaced output height"
+    );
+    Ok(())
+}
+
+#[test]
+fn output_naming_an_input_is_refused_even_with_force() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (a, b) = small_pair(dir.path())?;
+    let before = std::fs::read(&a)?;
+    let hard = dir.path().join("hard.png");
+    std::fs::hard_link(&a, &hard)?;
+    let mut targets = vec![a.clone(), hard];
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.png");
+        std::os::unix::fs::symlink(&a, &link)?;
+        targets.push(link);
+    }
+    // On a case-insensitive file system this second name is the same file.
+    let upper = dir.path().join("FIRST.png");
+    if upper.exists() {
+        targets.push(upper);
+    }
+    for target in &targets {
+        let refused = stitch(&[
+            "--force".as_ref(),
+            "-o".as_ref(),
+            target.as_ref(),
+            a.as_ref(),
+            b.as_ref(),
+        ])?;
+        let msg = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success() && msg.contains("input"),
+            "-o {} over an input accepted: {msg}",
+            target.display()
+        );
+        assert_eq!(
+            std::fs::read(&a)?,
+            before,
+            "input changed via {}",
+            target.display()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_write_leaves_no_file() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("out.png");
+    let fail = |mut file: std::fs::File| -> Result<()> {
+        file.write_all(b"partial")?;
+        anyhow::bail!("encoder failed")
+    };
+    assert!(
+        png_io::publish(&out, false, fail).is_err(),
+        "failed write reported success"
+    );
+    assert_eq!(
+        names(dir.path())?,
+        Vec::<String>::new(),
+        "failed write left a file"
+    );
+    std::fs::write(&out, b"keep")?;
+    let kept = png_io::publish(&out, false, |mut file| Ok(file.write_all(b"new")?));
+    assert!(
+        kept.is_err_and(|e| e.to_string().contains("exists")),
+        "publish without replace overwrote an existing file"
+    );
+    assert_eq!(
+        std::fs::read(&out)?,
+        b"keep",
+        "publish without replace changed the file"
+    );
+    assert!(
+        png_io::publish(&out, true, fail).is_err(),
+        "failed replace reported success"
+    );
+    assert_eq!(
+        std::fs::read(&out)?,
+        b"keep",
+        "failed replace changed the file"
+    );
+    assert_eq!(
+        names(dir.path())?,
+        ["out.png"],
+        "failed replace left a file"
+    );
+    png_io::publish(&out, true, |mut file| Ok(file.write_all(b"new")?))?;
+    assert_eq!(std::fs::read(&out)?, b"new", "replace did not write");
+    assert_eq!(
+        names(dir.path())?,
+        ["out.png"],
+        "replace left a temporary file"
+    );
+    Ok(())
+}
