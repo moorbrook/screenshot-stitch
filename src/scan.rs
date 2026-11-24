@@ -394,12 +394,26 @@ fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
             }
         }
         let n = classes.len();
+        let near_pair = |i: usize, j: usize| {
+            near_duplicate(
+                &shots[classes[i][0]].signature,
+                &shots[classes[j][0]].signature,
+            )
+        };
         let mut near = vec![vec![false; n]; n];
-        for i in 0..n {
-            for j in i + 1..n {
-                let (a, b) = (classes[i][0], classes[j][0]);
-                near[i][j] = near_duplicate(&shots[a].signature, &shots[b].signature);
-                near[j][i] = near[i][j];
+        for j in 1..n {
+            near[0][j] = near_pair(0, j);
+            near[j][0] = near[0][j];
+        }
+        // When the first class matches every other, the bucket is one cluster
+        // and that class is its first-named centre, whatever the rest do, so
+        // the other pairs need no comparison.
+        if !near[0].iter().skip(1).all(|&m| m) {
+            for i in 1..n {
+                for j in i + 1..n {
+                    near[i][j] = near_pair(i, j);
+                    near[j][i] = near[i][j];
+                }
             }
         }
         // Near duplicates need not chain (A nearly B, B nearly C, A not
