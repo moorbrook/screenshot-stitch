@@ -582,6 +582,34 @@ fn under_every_naming(
         .collect()
 }
 
+// Two shots of one size that match on 85 of 100 rows at the same place:
+// short of a near duplicate and of a containment, so a possible
+// containment. Each shot lies inside the other alike, so the report must
+// not depend on which name sorts first.
+#[test]
+fn a_same_size_possible_containment_does_not_depend_on_names() -> Result<()> {
+    let first = noise(&mut Rng(91), 400, 100);
+    let mut second = first.clone();
+    let other = noise(&mut Rng(92), 400, 100);
+    for y in (5..100).step_by(7).take(15) {
+        second[y] = other[y].clone();
+    }
+    let crops = [first, second];
+    let mut outcomes = Vec::new();
+    for (order, report) in under_every_naming(&crops, &["a.png", "b.png"])? {
+        let crop = |name: &str| order.iter().position(|n| n == name);
+        let possible: Vec<_> = report
+            .possibly_contained
+            .iter()
+            .map(|c| (crop(&c.inner), crop(&c.outer), c.dy, c.dx, c.matched))
+            .collect();
+        outcomes.push(possible);
+    }
+    assert_eq!(outcomes[0].len(), 1, "{outcomes:?}");
+    assert!(outcomes.iter().all(|o| *o == outcomes[0]), "{outcomes:?}");
+    Ok(())
+}
+
 // Shots at page rows 0, 50 and 110 of a page whose rows 0-119 repeat every
 // 50 rows: the first two share a 70-row apparent header, taller than their
 // 50-row step. Every shot is still reported, the same under every naming.

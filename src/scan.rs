@@ -213,7 +213,7 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
                 report.weak.push(join(shots, from, to, &e));
             }
         }
-        for (inner, outer, e) in [(p.b, p.a, p.whole[2]), (p.a, p.b, p.whole[3])] {
+        for (inner, outer, e) in containments(shots, p) {
             let columns_inside = e.width == shots[inner].signature.width();
             let strong = e.score >= CONTAIN_FLOOR && e.score * 100 >= e.evidence * CONTAIN_PERCENT;
             if strong && columns_inside {
@@ -330,6 +330,36 @@ fn group(
 
 fn names(shots: &[Shot], ids: &[usize]) -> Vec<String> {
     ids.iter().map(|&i| shots[i].name.clone()).collect()
+}
+
+/// The pair's two containment placements as (inner, outer, edge). Two
+/// shots of one size lie inside each other alike (B inside A at dx is A
+/// inside B at -dx, with dy 0), and which slot the matcher fills follows the
+/// argument order, so such a pair is oriented by content and keeps only its
+/// stronger placement.
+fn containments(shots: &[Shot], p: &Pair) -> Vec<(usize, usize, Edge)> {
+    let both = [(p.b, p.a, p.whole[2]), (p.a, p.b, p.whole[3])];
+    let (sa, sb) = (&shots[p.a].signature, &shots[p.b].signature);
+    if (sa.width(), sa.height()) != (sb.width(), sb.height()) {
+        return both.to_vec();
+    }
+    let (inner, outer) = if sa.content() <= sb.content() {
+        (p.a, p.b)
+    } else {
+        (p.b, p.a)
+    };
+    let oriented = both.map(|(i, _, e)| {
+        if i == inner {
+            e
+        } else {
+            Edge { dx: -e.dx, ..e }
+        }
+    });
+    let best = oriented
+        .into_iter()
+        .max_by_key(|e| (e.score, e.evidence, Reverse(e.dx.unsigned_abs()), e.dx))
+        .unwrap_or_default();
+    vec![(inner, outer, best)]
 }
 
 fn contained(shots: &[Shot], inner: usize, outer: usize, e: &Edge) -> Contained {
