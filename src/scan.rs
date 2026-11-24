@@ -947,3 +947,77 @@ pub fn load(dir: &std::path::Path) -> Result<Folder> {
         unreadable,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::near_clusters;
+
+    /// Components of `near` over `0..n`, each with its first member linked
+    /// to every other, straight from the definition.
+    fn reference(
+        n: usize,
+        near: &dyn Fn(usize, usize) -> bool,
+    ) -> Vec<(Vec<usize>, Option<usize>)> {
+        let mut seen = vec![false; n];
+        let mut out = Vec::new();
+        for start in 0..n {
+            if seen[start] {
+                continue;
+            }
+            let mut cluster = vec![start];
+            seen[start] = true;
+            let mut next = 0;
+            while let Some(&i) = cluster.get(next) {
+                next += 1;
+                let found: Vec<usize> = (0..n).filter(|&j| !seen[j] && near(i, j)).collect();
+                for j in found {
+                    seen[j] = true;
+                    cluster.push(j);
+                }
+            }
+            cluster.sort_unstable();
+            let center = cluster
+                .iter()
+                .copied()
+                .find(|&c| cluster.iter().all(|&o| o == c || near(c, o)));
+            out.push((cluster, center));
+        }
+        out.sort();
+        out
+    }
+
+    /// Every symmetric relation on up to six classes, with `possible` equal
+    /// to `near`, always true, and a strict superset, with and without the
+    /// first class's row given: the same clusters and centres as the
+    /// definition.
+    #[test]
+    fn near_clusters_matches_the_definition() {
+        for n in 1..=6 {
+            let pairs: Vec<(usize, usize)> = (0..n)
+                .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+                .collect();
+            for bits in 0u32..1 << pairs.len() {
+                let near = |i: usize, j: usize| {
+                    let (a, b) = (i.min(j), i.max(j));
+                    pairs
+                        .iter()
+                        .position(|&p| p == (a, b))
+                        .is_some_and(|k| bits >> k & 1 == 1)
+                };
+                let expected = reference(n, &near);
+                let superset = |i: usize, j: usize| near(i, j) || (i + j).is_multiple_of(3);
+                let possibles: [&dyn Fn(usize, usize) -> bool; 3] =
+                    [&near, &|_, _| true, &superset];
+                let ids: Vec<usize> = (0..n).collect();
+                for possible in possibles {
+                    for known in [false, true] {
+                        let row = known.then(|| (1..n).map(|o| near(0, o)).collect());
+                        let mut got = near_clusters(&ids, row, possible, &near);
+                        got.sort();
+                        assert_eq!(got, expected, "n={n} relation={bits:#b} known={known}");
+                    }
+                }
+            }
+        }
+    }
+}
