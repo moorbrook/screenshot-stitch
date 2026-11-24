@@ -315,7 +315,7 @@ fn overlap_shortfall(cuts: &[Cut], page: &Rows, floor: usize) -> Option<String> 
 /// The documented result: header from the first shot, each page row from
 /// the lowest-starting shot that holds it, footer from the last shot, and
 /// the first shot's edge background elsewhere.
-pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
+fn expected(c: &Case, page: &Rows, bodies: &[Cut]) -> (usize, Vec<Vec<Pixel>>) {
     let left = c.cuts.iter().map(|k| k.x).min().unwrap_or(0);
     let (width, _) = canvas(c);
     let first = &c.cuts[0];
@@ -324,7 +324,7 @@ pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
     let mut counts: Vec<(Pixel, usize)> = Vec::new();
     let mut bg = page[first.y][first.x];
     let mut most = 0;
-    for r in first.y..first.y + first.h {
+    for r in bodies[0].y..bodies[0].y + bodies[0].h {
         for color in [page[r][first.x], page[r][first.x + first.w - 1]] {
             let n = match counts.iter_mut().find(|(p, _)| *p == color) {
                 Some(e) => {
@@ -352,13 +352,24 @@ pub fn expected(c: &Case, page: &Rows) -> (usize, Vec<Vec<Pixel>>) {
         out.push(put(&bar(201, i, first.w), first.x));
     }
     for r in first.y..last.y + last.h {
-        let k = c.cuts.iter().rev().find(|k| k.y <= r).expect("cover");
+        let k = bodies.iter().rev().find(|k| k.y <= r).unwrap_or(first);
         out.push(put(&page[r][k.x..k.x + k.w], k.x));
     }
     for i in 0..c.footer {
         out.push(put(&bar(202, i, last.w), last.x));
     }
     (width, out)
+}
+
+/// Compare the whole canvas, including margins, at the generated scroll positions.
+pub fn check_image(c: &Case, page: &Rows, frames: &[Frame], img: &Frame) {
+    let bodies = shifted_bodies(c, frames);
+    let (width, rows) = expected(c, page, bodies.as_deref().unwrap_or(&c.cuts));
+    assert_eq!((img.width(), img.height()), (width, rows.len()), "canvas size: {c:?}");
+    for (y, row) in rows.iter().enumerate() {
+        assert!(img.row(y) == row.as_slice(),
+            "row {y} differs from the generated page at the verified fixed-bar seams: {c:?}");
+    }
 }
 
 /// Whether this case gets a repeated passage ([`repeat_passage`]): one in
