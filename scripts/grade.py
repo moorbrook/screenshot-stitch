@@ -93,10 +93,17 @@ def rows(shot: dict) -> tuple[int, int]:
 truth = np.asarray(Image.open(case / f"{manifests[0].name.removesuffix('manifest.json')}truth.png").convert("RGB"), dtype=np.int16)
 
 
-def informative(lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
-    """Uncovered page rows lo..hi that carry position, by stitch's own rule:
-    not one colour over the shared columns, and not equal to the row above
-    or below."""
+def row_keys(lo: int, hi: int, x0: int, x1: int) -> list[bytes]:
+    """Each truth pixel row of page rows lo..hi over columns x0..x1."""
+    band = truth[lo * s : hi * s, x0 * s : x1 * s]
+    return [r.tobytes() for r in band]
+
+
+def informative(pair: tuple[dict, dict], lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
+    """Uncovered page rows lo..hi that carry position, by stitch's own rules:
+    not one colour over the shared columns, not equal to the row above or
+    below, and not a row both shots hold that repeats more than 32 times in
+    either one."""
     band = truth[max(lo - 1, 0) * s : (hi + 1) * s, x0 * s : x1 * s]
     if band.shape[0] < 3 or band.shape[1] < 2:
         return 0
@@ -108,7 +115,17 @@ def informative(lo: int, hi: int, free: np.ndarray, x0: int, x1: int) -> int:
     same_next[:-1] = same_prev[1:]
     keep = ~uniform & ~same_prev & ~same_next
     first = (lo - max(lo - 1, 0)) * s
-    rows_px = keep[first : first + (hi - lo) * s]
+    rows_px = keep[first : first + (hi - lo) * s].copy()
+    counts = []
+    for t in pair:
+        a, b = rows(t)
+        c: dict[bytes, int] = {}
+        for k in row_keys(a, b, x0, x1):
+            c[k] = c.get(k, 0) + 1
+        counts.append(c)
+    for i, k in enumerate(row_keys(lo, lo + rows_px.size // s, x0, x1)[: rows_px.size]):
+        if counts[0].get(k, 0) and counts[1].get(k, 0) and max(counts[0][k], counts[1][k]) > 32:
+            rows_px[i] = False
     free_px = np.repeat(free, s)[: rows_px.size]
     return int((rows_px & free_px).sum() // s)
 
@@ -128,7 +145,14 @@ for t in order[1:]:
     n = int(free.sum())
     narrowest = n if narrowest is None else min(narrowest, n)
     sx0, sx1 = max(t["left"], reach_shot["left"]), min(t["right"], reach_shot["right"])
-    k = informative(lo, hi, free, sx0, min(sx1, truth.shape[1] // s)) if hi > lo else 0
+    # Evidence needs both shots to show a row: a banner in either hides it.
+    seen = free.copy()
+    for u in (t, reach_shot):
+        for r in u["fixed"]:
+            c = clip(u, r) if r["kind"] == "banner" else None
+            if c is not None and c[2] < sx1 and c[3] > sx0:
+                seen[max(u["y"] + c[0] - lo, 0) : max(min(u["y"] + c[1], hi) - lo, 0)] = False
+    k = informative((t, reach_shot), lo, hi, seen, sx0, min(sx1, truth.shape[1] // s)) if hi > lo else 0
     evidence = k if evidence is None else min(evidence, k)
     reach_shot = t
 y0 = min(rows(t)[0] for t in shots)
@@ -187,20 +211,27 @@ def paste(shot: dict, kind: str) -> None:
 # Each output row comes from one shot (the lowest-starting shot that holds
 # it, as later shots are drawn whole from where they start); columns outside
 # that shot's crop take stitch's background fill, which is not judged.
+def owner_of(r: int) -> dict | None:
+    return max((t for t in shots if rows(t)[0] <= r < rows(t)[1]), key=lambda t: rows(t)[0], default=None)
+
+
 for r in range(y0, y1):
-    owner = max((t for t in shots if rows(t)[0] <= r < rows(t)[1]), key=lambda t: rows(t)[0], default=None)
+    owner = owner_of(r)
     if owner is not None:
         mask[(r - y0) * s : (r - y0 + 1) * s, : (owner["left"] - x0) * s] = False
         mask[(r - y0) * s : (r - y0 + 1) * s, (owner["right"] - x0) * s :] = False
 paste(first, "header")
 paste(last, "footer")
-# A side column is masked only where some shot drew it.
+# A side column is masked only in the rows its shot supplies.
 for t in shots:
     for r in t["fixed"]:
         c = clip(t, r) if r["kind"] == "side" else None
-        if c is not None:
-            ra, rb, ca, cb = c
-            mask[(t["y"] + ra - y0) * s : (t["y"] + rb - y0) * s, (ca - x0) * s : (cb - x0) * s] = False
+        if c is None:
+            continue
+        ra, rb, ca, cb = c
+        for page_row in range(t["y"] + ra, t["y"] + rb):
+            if owner_of(page_row) is t:
+                mask[(page_row - y0) * s : (page_row - y0 + 1) * s, (ca - x0) * s : (cb - x0) * s] = False
 
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])

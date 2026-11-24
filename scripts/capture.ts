@@ -19,12 +19,15 @@ const [target, seedArg, outArg, prefix = "", stepSeedArg] = process.argv.slice(2
 if (target === undefined || seedArg === undefined || outArg === undefined)
   throw new Error("usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix] [step seed]");
 const seed = Number(seedArg);
-if (!Number.isSafeInteger(seed) || seed < 1) throw new Error(`seed must be a positive integer, got ${seedArg}`);
+// Seeds feed 32-bit generators, so they are limited to that range.
+const MAX_SEED = 2 ** 32 - 1;
+if (!Number.isSafeInteger(seed) || seed < 1 || seed > MAX_SEED) throw new Error(`seed must be 1..${MAX_SEED}, got ${seedArg}`);
 // The window comes from the seed; the steps, hovers and crops from the step
 // seed (default: the seed), so two pages of a must-refuse case can share a
 // window yet be shot at different places.
 const stepSeed = stepSeedArg === undefined ? seed : Number(stepSeedArg);
-if (!Number.isSafeInteger(stepSeed) || stepSeed < 1) throw new Error(`step seed must be a positive integer, got ${stepSeedArg}`);
+if (!Number.isSafeInteger(stepSeed) || stepSeed < 1 || stepSeed > MAX_SEED)
+  throw new Error(`step seed must be 1..${MAX_SEED}, got ${stepSeedArg}`);
 const out = resolve(outArg);
 mkdirSync(out, { recursive: true });
 
@@ -102,13 +105,15 @@ for (let guard = 0; guard < 200; guard++) {
   const bars = shots[shots.length - 1]?.fixed
     .filter((r) => r.kind === "header" || r.kind === "footer")
     .reduce((sum, r) => sum + Math.max(0, Math.min(r.y + r.h, viewH) - Math.max(r.y, 0)), 0) ?? 0;
-  const moving = Math.max(viewH - bars, 120);
+  // Forward steps stay under the moving height, so shots keep shared rows.
+  const moving = Math.max(viewH - bars, 2);
+  const forward = (lo: number, hi: number) => Math.max(1, Math.min(between(lo, hi), moving - 1));
   const roll = rand();
   const step =
-    roll < 0.1 ? between(40, 120)
+    roll < 0.1 ? forward(40, 120)
     : roll < 0.15 ? -between(100, 300)
-    : roll < 0.2 ? between(Math.floor(moving * 0.8), Math.floor(moving * 0.95))
-    : between(Math.floor(moving * 0.4), Math.floor(moving * 0.8));
+    : roll < 0.2 ? forward(Math.floor(moving * 0.8), Math.floor(moving * 0.95))
+    : forward(Math.floor(moving * 0.4), Math.floor(moving * 0.8));
   y = Math.max(0, Math.min(at + step, total - viewH));
 }
 // Truth: the page with its fixed elements hidden (layout unchanged).
