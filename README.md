@@ -134,12 +134,26 @@ The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitch
 
 ## How it works
 
+### Choices
+
+- **A wrong image is the worst outcome.** When the evidence does not settle a join, `stitch` refuses, or writes the parts that do join. A refusal or a shorter part costs a retake, while a wrong image can go unnoticed.
+- **Order comes from content.** File names and timestamps decide nothing, because screenshot tools name files inconsistently and shots are often taken out of order.
+- **Every output pixel is copied from a shot.** Nothing is blended, inpainted or generated, so the output never shows text that no shot showed.
+- **The unit of evidence is a pixel row, compared exactly.** Screen text usually renders identically wherever it scrolls, so a row of one shot either equals a row of another or it does not. Exact row hashes make comparisons cheap and leave no tolerance to tune.
+- **A join maximises agreement, not overlap.** The best placement has the most matching rows that carry position, and at least 80% of the countable rows in the overlap must match. Maximising the shared area alone would favour blank or repeated content, where everything matches. A longest-contiguous-block rule breaks on a single badge row and is fooled by a repeated passage. Counting matches anywhere in the overlap tolerates badges and hover marks. On a 98-shot capture of a terminal session, a true overlap matches about 97% of its rows and a chance one about 11–15%, so the 80% floor sits well between them.
+- **Rows that fit many shifts are not evidence.** Blank rows, a row equal to its neighbour, and rows repeated across both frames (zebra stripes, ruled backgrounds) carry no position, so they neither vote nor count.
+- **Fixed bars are found first.** A pinned header, footer or prompt matches at offset 0 in every pair and would otherwise outvote the real offset.
+- **Speed comes from pruning that cannot change the result.** The fingerprint shortlist tries only shifts that can reach the three-row minimum. Exhaustive checks at small sizes prove it, and tests compare it with a full search. The chain search drops only prefixes that the remaining shots cannot complete.
+
+### Steps
+
 - **Signatures.** Each shot is decoded once into polynomial prefix hashes of its rows. From these, any row's hash over any range of columns takes constant time, and the pixels can be dropped.
 - **Fixed bars.** Rows that are the same at the top or bottom of every shot, allowing each shot its own crop, are set aside as the header or footer. A sticky header or a fade next to a bar that changes between shots is not counted against a join that many rows confirm.
 - **Shortlist.** Winnowed fingerprints of 128-column strips shortlist the horizontal shifts worth trying. Tests check that the shortlist never changes a result compared with trying every shift.
 - **Pair matching.** At each candidate shift, matching row hashes vote for a vertical offset. A placement needs at least 3 matching rows, and at least 80% of the countable rows on each side must match.
 - **Ordering.** The order is the chain of placements with the most matching rows in total. The search stops early when the shots left cannot complete a chain.
 - **Scan groups.** A scan joins pairs into groups, lays each group out along its strongest joins, and checks each shot against the next one in scroll order at the offset the layout implies. The final stitch plan must place every shot where the layout does.
+- **Parts.** When the whole set cannot join, `--parts` and `scan --stitch` keep each maximal run whose joins agree. Branches that disagree stay in separate parts, and every part must pass the same planner as a full stitch.
 
 The full rules are in `CLAUDE.md`.
 
