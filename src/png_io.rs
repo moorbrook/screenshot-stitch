@@ -92,9 +92,8 @@ pub fn publish(
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    let kept = fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| replace && m.is_file());
+    let before = fs::symlink_metadata(path).ok();
+    let kept = before.as_ref().filter(|m| replace && m.is_file());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // A file that replaces another is staged owner-only, so the image is
@@ -141,9 +140,19 @@ pub fn publish(
     let written = write(file)
         .with_context(|| format!("writing {}", temp.display()))
         .and_then(|()| {
-            if let Some(old) = &kept {
-                keep_access(&staged, old)
-                    .with_context(|| format!("setting permissions on {}", temp.display()))?;
+            if replace {
+                // Replace only what was there at the start, with its access
+                // as it is now; a file that appeared meanwhile is someone's.
+                let now = fs::symlink_metadata(path).ok();
+                ensure!(
+                    before.is_some() || now.is_none(),
+                    "{} appeared while stitching; not replacing it",
+                    path.display()
+                );
+                if let Some(old) = now.as_ref().filter(|m| m.is_file()).or(kept) {
+                    keep_access(&staged, old)
+                        .with_context(|| format!("setting permissions on {}", temp.display()))?;
+                }
             }
             ready()?;
             if replace {

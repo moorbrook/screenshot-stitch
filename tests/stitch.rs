@@ -687,6 +687,35 @@ fn failed_write_leaves_no_file() -> Result<()> {
 }
 
 #[test]
+fn a_forced_write_keeps_a_file_that_appeared_meanwhile() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("out.png");
+    let refused = png_io::publish(
+        &out,
+        true,
+        |mut file| {
+            std::fs::write(&out, b"someone else's")?;
+            Ok(file.write_all(b"stitched")?)
+        },
+        || Ok(()),
+    )
+    .map_or_else(|e| format!("{e:#}"), |()| "replaced".into());
+    assert!(refused.contains("appeared"), "{refused}");
+    assert_eq!(
+        std::fs::read(&out)?,
+        b"someone else's",
+        "the new file was replaced"
+    );
+    assert_eq!(
+        names(dir.path())?,
+        ["out.png"],
+        "a refused publish left a file"
+    );
+    Ok(())
+}
+
+#[test]
 fn ready_runs_after_the_write_and_can_refuse() -> Result<()> {
     use std::io::Write;
     let dir = tempfile::tempdir()?;
