@@ -54,11 +54,11 @@ cargo fmt --check
 
 ### Fuzzing
 
-`fuzz/` holds three cargo-fuzz targets that share one generator (`fuzz/fuzz_targets/gen.rs`, a random text page cut into 2-5 shuffled overlapping shots):
+`fuzz/` holds three cargo-fuzz targets. `crop_rebuild` and `scan_names` share a generator (`fuzz/fuzz_targets/gen.rs`, a random text page cut into 2-5 shuffled overlapping shots); `raw_plan` builds its own palette frames.
 
-- `crop_rebuild`: the shots stitch back to the page pixel for pixel, unless an overlap is below the documented minimum; another input order gives the same image; an exact duplicate leaves the scan groups unchanged.
-- `raw_plan`: random small frames never panic, and every frame is placed once inside the canvas.
-- `scan_names`: no shot is in two report lists, and renaming the shots changes nothing but the names.
+- `crop_rebuild`: the shots stitch back to the page pixel for pixel, unless an overlap or the canvas is outside the documented limits (a refusal is then allowed) or every shot shows the same body row at one screen row (a fixed bar may then take it, so exact pixels are not asserted); another input order gives the same image; an exact duplicate leaves the scan groups unchanged.
+- `raw_plan`: random small frames never panic, every frame is placed once inside the canvas, and reversing the input gives the same image.
+- `scan_names`: in one case of two, two shots show a passage at the same screen rows (the kata 74p2 shape). No shot is both grouped, unjoinable or a duplicate copy at once, and a contained shot is neither grouped nor a copy; ambiguities may name any shot. When every overlap meets scan's join floor and no near duplicate was dropped, every shot is in some list. Renaming changes nothing but the names, identical copies counting as one; when a near-duplicate set exists, only the duplicate sets are compared, since which near duplicate is kept follows the names (kata zeye).
 
 Run each for about 10 minutes before landing a change to `matcher`, `prefilter`, `fixed_header_footer`, `scan` or `place`:
 

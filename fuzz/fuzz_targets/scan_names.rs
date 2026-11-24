@@ -128,7 +128,7 @@ fuzz_target!(|data: &[u8]| {
         let near = report.duplicates.iter().any(|d| !d.exact);
         if omit.is_none() && !near {
             unique.extend(report.ambiguous.iter().flat_map(|a| a.shots.iter().map(|s| index(s))));
-            unique.extend(report.contained.iter().map(|x| index(&x.inner)));
+            unique.extend(report.contained.iter().flat_map(|x| [index(&x.inner), index(&x.outer)]));
             unique.extend(report.duplicates.iter().map(|d| index(&d.kept)));
             unique.sort();
             unique.dedup();
