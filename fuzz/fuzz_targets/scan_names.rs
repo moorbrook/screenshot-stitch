@@ -77,12 +77,13 @@ fuzz_target!(|data: &[u8]| {
         repeat_passage(&c, &mut page);
     }
     let mut frames = frames(&c, &page);
-    // In one case of two, a near duplicate of one shot: the same frame with
-    // one pixel changed in its middle row, as a moved cursor leaves it. Each
-    // of the two then matches the other, so either could be kept.
-    // The last byte decides, so that the short inputs libFuzzer starts
-    // from reach this case too.
-    if let Some(&last) = data.last().filter(|&&b| b % 2 == 0) {
+    // Without a repeated passage, in one case of two, a near duplicate of
+    // one shot: the same frame with one pixel changed in its middle row, as
+    // a moved cursor leaves it. Each of the two then matches the other, so
+    // either could be kept. The last byte decides, so that the short inputs
+    // libFuzzer starts from reach this case too; repeated-passage cases are
+    // left as they were, at full speed.
+    if let Some(&last) = data.last().filter(|&&b| !repeated && b % 2 == 0) {
         let source = &frames[usize::from(last / 2) % frames.len()];
         let (w, h) = (source.width(), source.height());
         let mut pixels: Vec<_> = (0..h).flat_map(|y| source.row(y).to_vec()).collect();
