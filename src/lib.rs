@@ -126,6 +126,7 @@ pub(crate) fn fixed_header_footer(frames: &[&Signature]) -> (usize, usize) {
 pub fn plan(frames: &[Frame]) -> Result<Plan> {
     if let [frame] = frames {
         // One frame has nothing to match, so it needs no signature.
+        canvas_size(frame.width(), frame.height(), frame.pixels.len())?;
         let pixel = |x, y| u32::from_le_bytes(frame.row(y)[x]);
         return Ok(Plan {
             background: background(frame.width(), 0..frame.height(), pixel),
@@ -320,6 +321,14 @@ mod tests {
             over.as_ref()
                 .is_err_and(|e| e.contains("16384x16385") && e.contains("limit")),
             "canvas over the read limit accepted: {over:?}"
+        );
+        let one = super::Frame::new(16384, vec![[0; 4]; MAX_PIXELS + 16384]).ok();
+        let planned = one.map(|f| super::plan(&[f]).map(|_| ()).map_err(|e| e.to_string()));
+        assert!(
+            planned
+                .as_ref()
+                .is_some_and(|p| p.as_ref().is_err_and(|e| e.contains("limit"))),
+            "a single frame over the read limit planned: {planned:?}"
         );
         let wrapped = canvas_size(usize::MAX, 2, usize::MAX).map_err(|e| e.to_string());
         assert!(wrapped.is_err(), "overflowing canvas accepted");
