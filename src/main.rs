@@ -4,7 +4,6 @@ use rayon::prelude::*;
 use screenshot_stitch::{compose, plan, png_io, scan};
 use serde::Serialize;
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -123,14 +122,19 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let matched = Instant::now();
     let image = compose(&frames, &layout)?;
     let composed = Instant::now();
-    // Encoded first, so a forced replace rechecks the inputs after the slow
-    // part and only writing the bytes and the rename follow the check.
-    let mut png = Vec::new();
-    png_io::write_to(&mut png, &image, &metadata[0])?;
-    if force {
-        check_output(output, shots, &identities, true)?;
-    }
-    png_io::publish(output, force, |mut file| Ok(file.write_all(&png)?))?;
+    // A forced replace rechecks the inputs once the image is staged, just
+    // before the rename.
+    png_io::publish(
+        output,
+        force,
+        |file| png_io::write_to(file, &image, &metadata[0]),
+        || {
+            if force {
+                check_output(output, shots, &identities, true)?;
+            }
+            Ok(())
+        },
+    )?;
     let end = Instant::now();
     if timings {
         eprintln!(
@@ -272,9 +276,12 @@ fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
         .map_or_else(|| "group".into(), |s| s.to_string_lossy().into_owned());
     let path = out.join(format!("{stem}-stitched.png"));
     // Never replaces: two scans never overwrite each other's output.
-    png_io::publish(&path, false, |file| {
-        png_io::write_to(file, &image, &metadata[0])
-    })?;
+    png_io::publish(
+        &path,
+        false,
+        |file| png_io::write_to(file, &image, &metadata[0]),
+        || Ok(()),
+    )?;
     eprintln!("wrote {}", path.display());
     Ok(())
 }
@@ -350,12 +357,11 @@ fn print_report(s: &Scanned) {
     }
 }
 
-#[cfg(test)]
+// Unix only: elsewhere an identity is a path, which a move changes.
+#[cfg(all(test, unix))]
 mod tests {
     use super::{check_output, identity};
 
-    // Unix only: elsewhere an identity is a path, which a move changes.
-    #[cfg(unix)]
     #[test]
     fn an_input_moved_onto_the_output_is_refused() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

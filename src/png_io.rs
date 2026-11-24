@@ -63,7 +63,12 @@ pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
 /// # Errors
 /// Reports unsupported dimensions, encoding failures and file write errors.
 pub fn write(path: &Path, frame: &Frame, metadata: &Metadata) -> Result<()> {
-    publish(path, true, |file| write_to(file, frame, metadata))
+    publish(
+        path,
+        true,
+        |file| write_to(file, frame, metadata),
+        || Ok(()),
+    )
 }
 
 /// Creates `path` by writing into a new temporary file beside it, then
@@ -71,10 +76,17 @@ pub fn write(path: &Path, frame: &Frame, metadata: &Metadata) -> Result<()> {
 /// `replace` renaming it over `path`, keeping a replaced file's permissions.
 /// A failed write leaves nothing under `path`, and neither step writes
 /// through a symlink at `path`: a rename replaces the link itself.
+/// `ready` runs once the file is staged, just before it is published, and
+/// can refuse.
 /// # Errors
 /// Reports an existing `path` (unless `replace`), and errors from creating
-/// the temporary file, from `write`, and from linking or renaming.
-pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()>) -> Result<()> {
+/// the temporary file, from `write` or `ready`, and from linking or renaming.
+pub fn publish(
+    path: &Path,
+    replace: bool,
+    write: impl FnOnce(File) -> Result<()>,
+    ready: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -133,6 +145,7 @@ pub fn publish(path: &Path, replace: bool, write: impl FnOnce(File) -> Result<()
                 keep_access(&staged, old)
                     .with_context(|| format!("setting permissions on {}", temp.display()))?;
             }
+            ready()?;
             if replace {
                 fs::rename(&temp, path).with_context(|| format!("creating {}", path.display()))
             } else {

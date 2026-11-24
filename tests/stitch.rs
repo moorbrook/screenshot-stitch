@@ -574,7 +574,7 @@ fn failed_write_leaves_no_file() -> Result<()> {
         anyhow::bail!("encoder failed")
     };
     assert!(
-        png_io::publish(&out, false, fail).is_err(),
+        png_io::publish(&out, false, fail, || Ok(())).is_err(),
         "failed write reported success"
     );
     assert_eq!(
@@ -583,7 +583,12 @@ fn failed_write_leaves_no_file() -> Result<()> {
         "failed write left a file"
     );
     std::fs::write(&out, b"keep")?;
-    let kept = png_io::publish(&out, false, |mut file| Ok(file.write_all(b"new")?));
+    let kept = png_io::publish(
+        &out,
+        false,
+        |mut file| Ok(file.write_all(b"new")?),
+        || Ok(()),
+    );
     assert!(
         kept.is_err_and(|e| e.to_string().contains("exists")),
         "publish without replace overwrote an existing file"
@@ -594,7 +599,7 @@ fn failed_write_leaves_no_file() -> Result<()> {
         "publish without replace changed the file"
     );
     assert!(
-        png_io::publish(&out, true, fail).is_err(),
+        png_io::publish(&out, true, fail, || Ok(())).is_err(),
         "failed replace reported success"
     );
     assert_eq!(
@@ -606,11 +611,16 @@ fn failed_write_leaves_no_file() -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
-        let staged = png_io::publish(&out, true, |file| {
-            let mode = file.metadata()?.permissions().mode() & 0o777;
-            anyhow::ensure!(mode == 0o600, "staging file created {mode:o}, not 600");
-            anyhow::bail!("stop before replacing")
-        });
+        let staged = png_io::publish(
+            &out,
+            true,
+            |file| {
+                let mode = file.metadata()?.permissions().mode() & 0o777;
+                anyhow::ensure!(mode == 0o600, "staging file created {mode:o}, not 600");
+                anyhow::bail!("stop before replacing")
+            },
+            || Ok(()),
+        );
         let why = staged.map_or_else(|e| format!("{e:#}"), |()| "replaced".into());
         assert!(why.contains("stop before replacing"), "{why}");
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644))?;
@@ -622,10 +632,20 @@ fn failed_write_leaves_no_file() -> Result<()> {
     );
     // A write inside another write's encoder, in the same folder.
     let inner = dir.path().join("inner.png");
-    png_io::publish(&out, true, |mut file| {
-        png_io::publish(&inner, false, |mut file| Ok(file.write_all(b"inner")?))?;
-        Ok(file.write_all(b"new")?)
-    })?;
+    png_io::publish(
+        &out,
+        true,
+        |mut file| {
+            png_io::publish(
+                &inner,
+                false,
+                |mut file| Ok(file.write_all(b"inner")?),
+                || Ok(()),
+            )?;
+            Ok(file.write_all(b"new")?)
+        },
+        || Ok(()),
+    )?;
     assert_eq!(std::fs::read(&inner)?, b"inner", "nested write");
     std::fs::remove_file(&inner)?;
     assert_eq!(std::fs::read(&out)?, b"new", "replace did not write");
@@ -633,6 +653,36 @@ fn failed_write_leaves_no_file() -> Result<()> {
         names(dir.path())?,
         ["out.png"],
         "replace left a temporary file"
+    );
+    Ok(())
+}
+
+#[test]
+fn ready_runs_after_the_write_and_can_refuse() -> Result<()> {
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    // `ready` sees the staged image and can still refuse it.
+    let fresh = dir.path().join("fresh.png");
+    let written = std::cell::Cell::new(false);
+    let refused = png_io::publish(
+        &fresh,
+        false,
+        |mut file| {
+            file.write_all(b"staged")?;
+            written.set(true);
+            Ok(())
+        },
+        || {
+            anyhow::ensure!(written.get(), "ready ran before the write");
+            anyhow::bail!("refused when ready")
+        },
+    )
+    .map_or_else(|e| format!("{e:#}"), |()| "published".into());
+    assert!(refused.contains("refused when ready"), "{refused}");
+    assert_eq!(
+        names(dir.path())?,
+        Vec::<String>::new(),
+        "a refused publish left a file"
     );
     Ok(())
 }
