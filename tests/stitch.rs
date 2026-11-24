@@ -1166,9 +1166,9 @@ fn a_badge_below_blank_rows_is_drawn_from_the_lower_shot() -> Result<()> {
     let frames = [shot(0..240, true)?, shot(100..300, false)?];
     let image = compose(&frames, &plan(&frames)?)?;
     assert_eq!(image.height(), 300, "canvas height");
-    for y in 180..186 {
+    for (y, row) in page.iter().enumerate().take(186).skip(180) {
         assert!(
-            image.row(y) == page[y].as_slice(),
+            image.row(y) == row.as_slice(),
             "row {y}: the upper shot's badge was drawn over the lower shot"
         );
     }
