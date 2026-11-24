@@ -473,6 +473,262 @@ fn oversized_png_is_unreadable_and_the_rest_still_groups() -> Result<()> {
     Ok(())
 }
 
+fn noise(rng: &mut Rng, width: usize, height: usize) -> Page {
+    (0..height)
+        .map(|_| {
+            (0..width)
+                .map(|_| {
+                    let b = rng.next().to_le_bytes();
+                    [b[0], b[1], b[2], 255]
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// Every name a report mentions as a shot it acted on or could not place.
+fn listed(r: &screenshot_stitch::scan::Report) -> Vec<String> {
+    let mut names: Vec<String> = r.groups.iter().flat_map(|g| g.shots.clone()).collect();
+    names.extend(r.ambiguous.iter().flat_map(|a| a.shots.clone()));
+    names.extend(r.unjoinable.iter().flat_map(|a| a.shots.clone()));
+    names.extend(r.contained.iter().map(|c| c.inner.clone()));
+    names.extend(r.duplicates.iter().flat_map(|d| d.copies.clone()));
+    names.sort();
+    names
+}
+
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    permutations(n - 1)
+        .into_iter()
+        .flat_map(|p| {
+            (0..n).map(move |i| {
+                let mut q = p.clone();
+                q.insert(i, n - 1);
+                q
+            })
+        })
+        .collect()
+}
+
+// Scans `crops` (in scroll order) under every assignment of `names`, and
+// returns each naming's scroll order with the report.
+fn under_every_naming(
+    crops: &[Vec<Vec<Pixel>>],
+    names: &[&str],
+) -> Result<Vec<(Vec<String>, screenshot_stitch::scan::Report)>> {
+    permutations(names.len())
+        .into_iter()
+        .map(|perm| {
+            let order: Vec<String> = perm.iter().map(|&n| names[n].to_string()).collect();
+            let shots = order
+                .iter()
+                .zip(crops)
+                .map(|(name, rows)| shot(name, rows))
+                .collect::<Result<_>>()?;
+            Ok((order, scan(&sorted(shots))?))
+        })
+        .collect()
+}
+
+// A noise page whose rows 120-159 repeat rows 60-99, cut into 100-row shots
+// at page rows 0, 60 and 120, and a fourth at 180 that joins only the third
+// (kata 74p2). Each neighbouring pair of the first three holds the repeat
+// at the same screen rows, where it looks like a fixed bar.
+#[test]
+fn repeated_passage_is_reported_the_same_under_every_naming() -> Result<()> {
+    let mut page = noise(&mut Rng(74), 400, 280);
+    for y in 120..160 {
+        page[y] = page[y - 60].clone();
+    }
+    let crops: Vec<_> = [0, 60, 120, 180]
+        .iter()
+        .map(|&y| crop(&page, 0, 400, y, 100))
+        .collect();
+    let names = ["a.png", "b.png", "c.png", "d.png"];
+    let mut outcomes = Vec::new();
+    for (order, report) in under_every_naming(&crops, &names)? {
+        assert_eq!(
+            listed(&report),
+            names,
+            "{order:?}: each shot in exactly one list"
+        );
+        let outcome = if let [group] = &report.groups[..] {
+            assert_eq!(group.shots, order, "{order:?}: group order");
+            let frames = crops
+                .iter()
+                .map(|rows| frame(rows))
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(
+                compose(&frames, &plan(&frames)?)?.height(),
+                280,
+                "{order:?}: the group stitches to the page"
+            );
+            "group"
+        } else {
+            assert!(
+                report.groups.is_empty() && report.ambiguous.len() == 1,
+                "{order:?}: neither one group nor one ambiguity"
+            );
+            "ambiguous"
+        };
+        outcomes.push((order, outcome));
+    }
+    assert!(
+        outcomes.iter().all(|(_, o)| *o == outcomes[0].1),
+        "outcome depends on names: {outcomes:?}"
+    );
+    Ok(())
+}
+
+// Shots at page rows 0, 50 and 100 of a page whose rows 110-149 repeat
+// rows 60-99, so the first two end in the same 40 rows, which look like a
+// fixed footer between them; the repeat is weaker than the 50-row joins.
+// Upside down, the same rows look like a fixed header instead. Either way
+// the shots form one group that stitches to the page.
+#[test]
+fn a_repeat_at_the_same_screen_rows_still_joins() -> Result<()> {
+    let mut page = noise(&mut Rng(79), 400, 200);
+    for y in 110..150 {
+        page[y] = page[y - 50].clone();
+    }
+    let upside_down: Page = page.iter().rev().cloned().collect();
+    let names = ["a.png", "b.png", "c.png"];
+    for (label, rows) in [("upright", &page), ("upside down", &upside_down)] {
+        let crops: Vec<_> = [0, 50, 100]
+            .iter()
+            .map(|&y| crop(rows, 0, 400, y, 100))
+            .collect();
+        for (order, report) in under_every_naming(&crops, &names)? {
+            assert_eq!(
+                report
+                    .groups
+                    .iter()
+                    .map(|g| g.shots.clone())
+                    .collect::<Vec<_>>(),
+                std::slice::from_ref(&order),
+                "{label} {order:?}: one group in scroll order; ambiguous {:?}, unjoinable {:?}",
+                report
+                    .ambiguous
+                    .iter()
+                    .map(|a| &a.reason)
+                    .collect::<Vec<_>>(),
+                report
+                    .unjoinable
+                    .iter()
+                    .map(|a| &a.reason)
+                    .collect::<Vec<_>>()
+            );
+            let dys: Vec<usize> = report.groups[0].joins.iter().map(|j| j.dy).collect();
+            assert_eq!(dys, [50, 50], "{label} {order:?}: join offsets");
+        }
+    }
+    Ok(())
+}
+
+// Shots with the same 20-row chrome at top and bottom that share five
+// scrolling rows: too few to join, but listed as a weak match, though the
+// whole frames match 20 rows of chrome.
+#[test]
+fn a_weak_match_beside_shared_chrome_is_still_listed() -> Result<()> {
+    let mut rng = Rng(80);
+    let chrome = noise(&mut rng, 400, 20);
+    let body = noise(&mut rng, 400, 155);
+    let framed = |rows: &[Vec<Pixel>]| -> Vec<Vec<Pixel>> {
+        chrome.iter().chain(rows).chain(&chrome).cloned().collect()
+    };
+    let shots = vec![
+        shot("a.png", &framed(&body[0..80]))?,
+        shot("b.png", &framed(&body[75..155]))?,
+    ];
+    let report = scan(&shots)?;
+    assert!(report.groups.is_empty(), "five rows joined");
+    assert!(
+        report
+            .weak
+            .iter()
+            .any(|j| j.from == "a.png" && j.to == "b.png" && j.dy == 75 && j.matched == 5),
+        "weak match lost: {:?}",
+        report
+            .weak
+            .iter()
+            .map(|j| (&j.from, &j.to, j.dy, j.matched))
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+// D, A, B and C at page rows 0, 85, 145 and 205: D joins A on 15 rows, A
+// joins B and B joins C on 40, and A's last 20 rows repeat as C's first 20,
+// a weaker join that disagrees. The layout must not depend on which shot
+// the spanning tree starts from.
+#[test]
+fn a_weaker_repeat_beside_a_weak_join_does_not_depend_on_names() -> Result<()> {
+    let mut page = noise(&mut Rng(75), 400, 305);
+    for y in 205..225 {
+        page[y] = page[y - 40].clone();
+    }
+    let crops: Vec<_> = [0, 85, 145, 205]
+        .iter()
+        .map(|&y| crop(&page, 0, 400, y, 100))
+        .collect();
+    let names = ["a.png", "b.png", "c.png", "d.png"];
+    for (order, report) in under_every_naming(&crops, &names)? {
+        assert_eq!(
+            report
+                .groups
+                .iter()
+                .map(|g| g.shots.clone())
+                .collect::<Vec<_>>(),
+            std::slice::from_ref(&order),
+            "{order:?}: one group in scroll order; ambiguous: {:?}",
+            report
+                .ambiguous
+                .iter()
+                .map(|a| &a.reason)
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+// Shots whose 20-row header and footer are the same rows: a joins b through
+// its body, and c shares only that chrome with them. Bottom chrome over top
+// chrome matches 20 rows, which alone must not join c.
+#[test]
+fn shared_chrome_alone_joins_nothing() -> Result<()> {
+    let mut rng = Rng(76);
+    let chrome = noise(&mut rng, 400, 20);
+    let body = noise(&mut rng, 400, 120);
+    let other = noise(&mut rng, 400, 80);
+    let framed = |rows: &[Vec<Pixel>]| -> Vec<Vec<Pixel>> {
+        chrome.iter().chain(rows).chain(&chrome).cloned().collect()
+    };
+    let shots = vec![
+        shot("a.png", &framed(&body[0..80]))?,
+        shot("b.png", &framed(&body[40..120]))?,
+        shot("c.png", &framed(&other))?,
+    ];
+    let report = scan(&shots)?;
+    assert_eq!(
+        report
+            .groups
+            .iter()
+            .map(|g| g.shots.clone())
+            .collect::<Vec<_>>(),
+        [["a.png", "b.png"]],
+        "chrome joined c; ambiguous: {:?}",
+        report
+            .ambiguous
+            .iter()
+            .map(|a| &a.reason)
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
 #[test]
 fn cli_scan_counts_skipped_files_and_writes_nothing() -> Result<()> {
     let dir = tempfile::tempdir()?;
