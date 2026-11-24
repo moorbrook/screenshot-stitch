@@ -542,11 +542,12 @@ fn root(parent: &mut [usize], mut x: usize) -> usize {
 /// order: one matching none of the rest stands alone, and one matching
 /// all of them is the centre of the rest, so a bucket of copies or with
 /// unrelated shots costs one comparison per class. A mixed remainder is
-/// first tried with the first class linked to the first as its centre, then
-/// split into classes sharing a key, in each keying in turn, or failing that
-/// into the components of `possible`, each part clustered alone (the first class's part reusing its
-/// comparisons). Only a part that does not split compares every pair, with
-/// storage linear in the classes.
+/// split into classes sharing a key, in each keying in turn. One that does
+/// not split tries the classes linked to the first, in order, as its centre,
+/// each by row hashes against every class before any pixels; failing that,
+/// it splits into the components of `possible`. Each part is clustered alone
+/// (the first class's part reusing its comparisons). Only a part that does
+/// not split compares every pair, with storage linear in the classes.
 fn near_clusters(
     ids: &[usize],
     mut known: Option<Vec<bool>>,
@@ -586,7 +587,8 @@ fn near_clusters(
             // wherever it falls in the order. Each is compared first with the
             // classes not linked to `first`, which rule candidates out
             // fastest, and a class that fails a candidate is no centre
-            // either. Row hashes rule a pair out before any pixel comparison.
+            // either. A candidate is checked by row hashes against every
+            // class before any pixel comparison.
             let order: Vec<usize> = (0..others.len())
                 .filter(|&k| !matched[k])
                 .chain((0..others.len()).filter(|&k| matched[k]))
@@ -599,7 +601,8 @@ fn near_clusters(
                 let c = others[k];
                 let fails = order
                     .iter()
-                    .find(|&&j| j != k && !(possible(c, others[j]) && near(c, others[j])));
+                    .find(|&&j| j != k && !possible(c, others[j]))
+                    .or_else(|| order.iter().find(|&&j| j != k && !near(c, others[j])));
                 let Some(&j) = fails else {
                     out.push((rest.clone(), Some(c)));
                     return out;
