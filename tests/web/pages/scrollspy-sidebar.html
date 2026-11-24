@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- API reference: a fixed left sidebar (data-fixed "side") lists every
+     section; the entry for the section at the top of the window is
+     highlighted, and the sidebar scrolls itself to keep that entry in view.
+     Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Reference</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.55 system-ui, sans-serif; color: #24292f; background: #fff; }
+#side { position: fixed; top: 0; bottom: 0; left: 0; width: 270px; overflow: hidden; background: #f6f8fa; border-right: 1px solid #d0d7de; padding: 16px 0; font-size: 14px; }
+#side .name { padding: 0 20px 12px; font: 700 18px system-ui, sans-serif; }
+#side .ver { margin: 0 20px 14px; display: inline-block; padding: 1px 8px; border: 1px solid #d0d7de; border-radius: 10px; font-size: 12px; color: #57606a; }
+#side .grp { padding: 10px 20px 4px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: #6e7781; }
+#side a { display: block; padding: 4px 20px 4px 28px; color: #24292f; text-decoration: none; border-left: 3px solid transparent; font-family: ui-monospace, monospace; font-size: 13px; }
+#side a.on { background: #ddf4ff; border-left-color: #0969da; color: #0969da; font-weight: 600; }
+main { margin-left: 270px; padding: 28px 48px 80px; max-width: 1100px; }
+h1 { margin: 0 0 8px; font-size: 30px; }
+.lead { color: #57606a; font-size: 17px; margin-bottom: 28px; }
+section { padding-top: 18px; border-top: 1px solid #d8dee4; margin-top: 26px; }
+h2 { margin: 0 0 6px; font: 600 21px ui-monospace, monospace; }
+.sig { font: 13px ui-monospace, monospace; color: #57606a; margin-bottom: 10px; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0 14px; font-size: 14px; }
+th, td { text-align: left; padding: 6px 10px; border: 1px solid #d0d7de; vertical-align: top; }
+th { background: #f6f8fa; }
+td code, p code { font: 13px ui-monospace, monospace; background: #eff1f3; padding: 1px 5px; border-radius: 4px; }
+pre { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 12px 14px; font: 13px/1.5 ui-monospace, monospace; overflow: hidden; }
+.kw { color: #cf222e; } .fn { color: #8250df; } .str { color: #0a3069; } .num { color: #0550ae; }
+.badge { display: inline-block; font: 600 11px system-ui, sans-serif; padding: 1px 7px; border-radius: 10px; margin-left: 8px; vertical-align: 3px; }
+.b-new { background: #dafbe1; color: #1a7f37; } .b-dep { background: #fff8c5; color: #9a6700; }
+</style></head><body>
+<nav id="side"></nav>
+<main id="main"></main>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+
+const lib = coin();
+const TYPES = ["string", "number", "boolean", "Options", "Buffer", "Record", "Handle", "Duration"];
+const groups = ["Client", "Sessions", "Streams", "Records", "Errors"];
+let nav = `<div class="name">${lib}.js</div><div class="ver">v${int(1, 9)}.${int(0, 30)}.${int(0, 9)}</div>`;
+let body = `<h1>${cap(lib)} API reference</h1><div class="lead">${para(2, 3)}</div>`;
+let n = 0;
+for (const g of groups) {
+  nav += `<div class="grp">${g}</div>`;
+  for (let i = int(6, 9); i > 0; i--, n++) {
+    const fn = `${g.toLowerCase().replace(/s$/, "")}.${coin()}${cap(pick(WORDS.slice(40)))}`;
+    nav += `<a href="#s${n}" data-s="${n}">${fn}()</a>`;
+    const args = Array.from({ length: int(1, 4) }, () => [coin(), pick(TYPES)]);
+    let s = `<section id="s${n}"><h2>${fn}()${rand() < 0.15 ? '<span class="badge b-new">new</span>' : rand() < 0.1 ? '<span class="badge b-dep">deprecated</span>' : ""}</h2>`;
+    s += `<div class="sig">${fn}(${args.map(([a, t]) => `${a}: ${t}`).join(", ")}): Promise&lt;${pick(TYPES)}&gt;</div><p>${para(2, 4)}</p>`;
+    s += `<table><tr><th>Parameter</th><th>Type</th><th>Description</th></tr>${args.map(([a, t]) => `<tr><td><code>${a}</code></td><td>${t}</td><td>${sentence(6, 14)}</td></tr>`).join("")}</table>`;
+    if (rand() < 0.7) {
+      const v = coin();
+      s += `<pre><span class="kw">const</span> ${v} = <span class="kw">await</span> <span class="fn">${fn}</span>(${args.map(([a, t]) => t === "string" ? `<span class="str">"${coin()}"</span>` : t === "number" ? `<span class="num">${int(1, 900)}</span>` : a).join(", ")});\n` +
+        `<span class="kw">if</span> (${v}.${coin()}) {\n  console.<span class="fn">log</span>(<span class="str">"${words(2, 4)}"</span>, ${v}.${coin()});\n}</pre>`;
+    }
+    if (rand() < 0.5) s += `<p>${para(1, 3)}</p>`;
+    body += s + `</section>`;
+  }
+}
+document.getElementById("side").innerHTML = nav;
+document.getElementById("main").innerHTML = body;
+
+// Scrollspy: highlight the last section whose top has passed 90 px, and keep
+// its entry inside the sidebar.
+const side = document.getElementById("side");
+const links = [...side.querySelectorAll("a")];
+const sections = [...document.querySelectorAll("section")];
+function spy() {
+  let at = 0;
+  for (let i = 0; i < sections.length; i++) if (sections[i].getBoundingClientRect().top <= 90) at = i;
+  links.forEach((a, i) => a.classList.toggle("on", i === at));
+  const a = links[at];
+  if (a.offsetTop - side.scrollTop > side.clientHeight - 60 || a.offsetTop - side.scrollTop < 40)
+    side.scrollTop = Math.max(0, a.offsetTop - side.clientHeight / 2);
+}
+side.dataset.fixed = "side";
+addEventListener("scroll", spy, { passive: true });
+spy();
+</script></body></html>
