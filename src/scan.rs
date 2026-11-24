@@ -353,8 +353,9 @@ fn join(shots: &[Shot], from: usize, to: usize, e: &Edge) -> Join {
     }
 }
 
-/// Collapses exact and near duplicates onto the first by name; returns the
-/// shots that remain.
+/// Collapses each cluster of exact and near duplicates onto its first-named
+/// member that matches every other member, reports a cluster without one as
+/// ambiguous, and returns the shots left for joining.
 fn duplicates(shots: &[Shot], report: &mut Report) -> Vec<usize> {
     let mut by_size: FxHashMap<(usize, usize), Vec<usize>> = FxHashMap::default();
     for (i, s) in shots.iter().enumerate() {
@@ -477,6 +478,19 @@ fn near_clusters(
             out.push((vec![first], Some(first)));
             rest.remove(0);
             continue;
+        }
+        // The first class linked to `first` is the only remaining candidate
+        // named before every other: the classes between them fail to match
+        // `first`. If it matches all the rest, the bucket is its cluster.
+        if let Some(k) = matched.iter().position(|&m| m) {
+            let candidate = rest[k + 1];
+            if rest[1..]
+                .iter()
+                .all(|&o| o == candidate || near(candidate, o))
+            {
+                out.push((rest.clone(), Some(candidate)));
+                return out;
+            }
         }
         // Components by union-find over positions in `rest`, and each
         // class's number of matches: a class matches every other member of
