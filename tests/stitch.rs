@@ -522,6 +522,25 @@ fn output_symlink_is_replaced_not_written_through() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn the_library_writer_keeps_a_special_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fifo = dir.path().join("pipe.png");
+    assert!(
+        Command::new("mkfifo").arg(&fifo).status()?.success(),
+        "mkfifo failed"
+    );
+    let written = png_io::write(&fifo, &lines(&[1, 0, 2, 0])?, &png_io::Metadata::default())
+        .map_or_else(|e| format!("{e:#}"), |()| "replaced".into());
+    assert!(written.contains("not a regular file"), "{written}");
+    assert!(
+        std::os::unix::fs::FileTypeExt::is_fifo(&std::fs::symlink_metadata(&fifo)?.file_type()),
+        "the FIFO is gone"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn a_special_file_at_the_output_is_kept() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (a, b) = small_pair(dir.path())?;
