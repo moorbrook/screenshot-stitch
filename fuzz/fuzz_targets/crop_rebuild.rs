@@ -46,13 +46,7 @@ fuzz_target!(|data: &[u8]| {
                 assert!(bodies.as_deref().and_then(|b| shifted_bar_shortfall(b, &page)).is_some(),
                     "refused a stitchable case: shifted bar leaves no documented shortfall; {c:?}, bodies {bodies:?}");
             }
-            Some(img) => {
-                let (width, rows) = expected(&c, &page);
-                let exact = (img.width(), img.height()) == (width, rows.len())
-                    && rows.iter().enumerate().all(|(y, row)| img.row(y) == row.as_slice());
-                assert!(exact || shifted_bodies(&c, &frames).is_some(),
-                    "canvas size or pixels differ without a fixed bar taking body rows: {c:?}");
-            }
+            Some(img) => check_image(&c, &page, &frames, img),
             None => {}
         }
     }
