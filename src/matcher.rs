@@ -99,7 +99,7 @@ impl Bucket {
     // caught by the other frame's count. Bucketed only for rows of `a`, so
     // `count_b > 0` means both frames hold the row.
     fn common(&self) -> bool {
-        self.count_a * self.count_b > 32
+        self.count_a.saturating_mul(self.count_b) > 32
     }
 }
 
@@ -211,7 +211,16 @@ impl Tables {
     /// fixed bar (a sticky header that changes from shot to shot under a
     /// fixed bar, a fade above a fixed footer, a status line whose text
     /// follows the scroll).
-    fn without_chrome(&self, a: &Body, b: &Body, ay: usize, by: usize, overlap: usize) -> usize {
+    /// Also returns the informative rows set aside on the side that loses
+    /// more.
+    fn without_chrome(
+        &self,
+        a: &Body,
+        b: &Body,
+        ay: usize,
+        by: usize,
+        overlap: usize,
+    ) -> (usize, usize) {
         let lower_a = by > 0;
         let (lower, upper) = if lower_a { (a, b) } else { (b, a) };
         let matches = |j: usize| {
@@ -245,8 +254,11 @@ impl Tables {
             .take_while(|&k| !matches(overlap - 1 - k))
             .count();
         let (from, to) = (lead, overlap - trail);
-        (self.a_ink[ay + to] - self.a_ink[ay + from])
-            .max(self.b_ink[by + to] - self.b_ink[by + from])
+        let kept_a = self.a_ink[ay + to] - self.a_ink[ay + from];
+        let kept_b = self.b_ink[by + to] - self.b_ink[by + from];
+        let all_a = self.a_ink[ay + overlap] - self.a_ink[ay];
+        let all_b = self.b_ink[by + overlap] - self.b_ink[by];
+        (kept_a.max(kept_b), (all_a - kept_a).max(all_b - kept_b))
     }
 
     fn at(&self, a: &Body, b: &Body, slot: usize) -> (usize, usize, bool, usize, usize, usize) {
@@ -315,9 +327,10 @@ fn scan_offsets(
                 if score < CHROME_FLOOR {
                     continue;
                 }
-                let rest = tables.without_chrome(a, b, ay, by, overlap);
-                // The rows set aside may not outnumber the matching rows.
-                if score * 5 < rest * 4 || evidence - rest >= score {
+                let (rest, aside) = tables.without_chrome(a, b, ay, by, overlap);
+                // The rows set aside on either side may not outnumber the
+                // matching rows.
+                if score * 5 < rest * 4 || aside >= score {
                     continue;
                 }
                 evidence = rest;

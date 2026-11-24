@@ -253,8 +253,9 @@ impl Search<'_> {
     /// Best alignment of `frame`'s edge against the reference's. Candidates
     /// are every vertical shift with no horizontal shift or with `hint`, and
     /// the shifts at which the first row of either frame that is not one
-    /// colour in their shared window (within a third of the frame, the
-    /// tallest bar) lies on a row of the other.
+    /// colour, or differs from the row before it, in their shared window
+    /// (within a third of the frame, the tallest bar) lies on a row of the
+    /// other.
     fn align(
         &self,
         frame: View,
@@ -270,8 +271,15 @@ impl Search<'_> {
         for &columns in shifts {
             let (x, rx, width) = window(frame.sig, reference.sig, columns);
             let table = self.tables[width];
+            // The first row that is not one colour or that differs from the
+            // row before it (a header of solid bands has only the latter).
             let first = |v: View, x: usize| {
-                (0..v.limit.min(v.sig.height() / 3 + 1)).find(|&k| !v.uniform(k, x, width, table))
+                (0..v.limit.min(v.sig.height() / 3 + 1)).find(|&k| {
+                    !v.uniform(k, x, width, table)
+                        || k > 0
+                            && v.segment(k, x, width, table.0)
+                                != v.segment(k - 1, x, width, table.0)
+                })
             };
             // Each anchor as (row, whether it is the frame's).
             let anchors = [
