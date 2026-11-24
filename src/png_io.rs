@@ -38,7 +38,15 @@ fn open(path: &Path) -> Result<File> {
 /// Reports unreadable files, files that are not regular files, corrupt PNG
 /// data, unsupported image formats and images over [`MAX_PIXELS`].
 pub fn read(path: &Path) -> Result<(Frame, Metadata)> {
-    let mut decoder = Decoder::new(BufReader::new(open(path)?));
+    decode(BufReader::new(open(path)?))
+}
+
+/// [`read`] over any seekable buffered reader.
+/// # Errors
+/// Reports corrupt PNG data, unsupported image formats and images over
+/// [`MAX_PIXELS`].
+pub fn decode<R: std::io::BufRead + std::io::Seek>(input: R) -> Result<(Frame, Metadata)> {
+    let mut decoder = Decoder::new(input);
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info()?;
     let info = reader.info();

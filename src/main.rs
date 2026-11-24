@@ -246,7 +246,7 @@ fn run_scan(
     if json {
         println!("{}", serde_json::to_string_pretty(&scanned)?);
     } else {
-        print_report(&scanned);
+        print!("{}", render(&scanned));
     }
     if timings {
         eprintln!(
@@ -295,24 +295,26 @@ fn write_group(out: &Path, shots: &[&Path]) -> Result<()> {
     Ok(())
 }
 
-fn print_report(s: &Scanned) {
+/// The text report, one line per finding.
+fn render(s: &Scanned) -> String {
     let r = s.report;
-    println!(
+    let mut out: Vec<String> = Vec::new();
+    out.push(format!(
         "{}: {} PNGs, {} groups (skipped {} non-PNG files, {} unreadable)",
         s.dir,
         s.pngs,
         r.groups.len(),
         s.not_png,
         s.unreadable.len()
-    );
+    ));
     for (n, g) in r.groups.iter().enumerate() {
-        println!("group {}: {} shots", n + 1, g.shots.len());
-        println!("  {}", g.shots[0]);
+        out.push(format!("group {}: {} shots", n + 1, g.shots.len()));
+        out.push(format!("  {}", g.shots[0]));
         for j in &g.joins {
-            println!(
+            out.push(format!(
                 "  {} (dy={} dx={}, {} of {} informative rows match)",
                 j.to, j.dy, j.dx, j.matched, j.informative
-            );
+            ));
         }
     }
     for d in &r.duplicates {
@@ -321,31 +323,35 @@ fn print_report(s: &Scanned) {
         } else {
             "near-identical"
         };
-        println!("duplicate ({kind}): {} = {}", d.kept, d.copies.join(", "));
+        out.push(format!(
+            "duplicate ({kind}): {} = {}",
+            d.kept,
+            d.copies.join(", ")
+        ));
     }
     for c in &r.contained {
-        println!(
+        out.push(format!(
             "contained: {} inside {} at dy={} dx={} ({} of {} rows)",
             c.inner, c.outer, c.dy, c.dx, c.matched, c.informative
-        );
+        ));
     }
     for a in &r.ambiguous {
-        println!("ambiguous: {}", a.reason);
+        out.push(format!("ambiguous: {}", a.reason));
     }
     for a in &r.unjoinable {
-        println!("unjoinable: {}: {}", a.shots.join(", "), a.reason);
+        out.push(format!("unjoinable: {}: {}", a.shots.join(", "), a.reason));
     }
     for c in &r.possibly_contained {
-        println!(
+        out.push(format!(
             "possibly contained, not acted on: {} inside {} at dy={} dx={} ({} of {} rows)",
             c.inner, c.outer, c.dy, c.dx, c.matched, c.informative
-        );
+        ));
     }
     for (name, why) in s.unreadable {
-        println!("unreadable: {name}: {why}");
+        out.push(format!("unreadable: {name}: {why}"));
     }
     if !r.weak.is_empty() {
-        println!(
+        out.push(format!(
             "{} weak matches below {} rows, not joined{}",
             r.weak.len(),
             scan::JOIN_FLOOR,
@@ -354,16 +360,19 @@ fn print_report(s: &Scanned) {
             } else {
                 " (see --json)"
             }
-        );
+        ));
         if r.weak.len() <= 10 {
             for j in &r.weak {
-                println!(
+                out.push(format!(
                     "  {} -> {} dy={} dx={} ({} of {})",
                     j.from, j.to, j.dy, j.dx, j.matched, j.informative
-                );
+                ));
             }
         }
     }
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
 }
 
 // Unix only: elsewhere an identity is a path, which a move changes.
@@ -387,5 +396,61 @@ mod tests {
             "an input moved onto the output was not recognised: {moved:?}"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::{Scanned, render};
+    use screenshot_stitch::scan::{Ambiguous, Duplicate, Group, Join, Report};
+
+    fn join(from: &str, to: &str, dy: usize, matched: usize) -> Join {
+        Join {
+            from: from.into(),
+            to: to.into(),
+            dy,
+            dx: -13,
+            matched,
+            informative: matched + 2,
+        }
+    }
+
+    #[test]
+    fn text_report() {
+        let report = Report {
+            groups: vec![Group {
+                shots: vec!["top.png".into(), "bottom.png".into()],
+                ids: vec![0, 1],
+                joins: vec![join("top.png", "bottom.png", 943, 539)],
+            }],
+            duplicates: vec![Duplicate {
+                kept: "a.png".into(),
+                copies: vec!["b.png".into()],
+                exact: false,
+            }],
+            ambiguous: vec![Ambiguous {
+                shots: vec!["c.png".into(), "d.png".into()],
+                reason: "c.png and d.png disagree where they overlap".into(),
+            }],
+            weak: vec![join("a.png", "c.png", 40, 5)],
+            ..Report::default()
+        };
+        let unreadable = [("e.png".to_string(), "not a PNG".to_string())];
+        let scanned = Scanned {
+            dir: "shots".into(),
+            pngs: 6,
+            not_png: 1,
+            unreadable: &unreadable,
+            report: &report,
+        };
+        assert_eq!(
+            render(&scanned),
+            "shots: 6 PNGs, 1 groups (skipped 1 non-PNG files, 1 unreadable)\n\
+             group 1: 2 shots\n  top.png\n  bottom.png (dy=943 dx=-13, 539 of 541 informative rows match)\n\
+             duplicate (near-identical): a.png = b.png\n\
+             ambiguous: c.png and d.png disagree where they overlap\n\
+             unreadable: e.png: not a PNG\n\
+             1 weak matches below 12 rows, not joined:\n  a.png -> c.png dy=40 dx=-13 (5 of 7)\n"
+        );
     }
 }
