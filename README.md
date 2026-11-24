@@ -95,7 +95,7 @@ group 1: 2 shots
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
 
-Group membership comes only from image content. File names decide the order of the output and which of several equally good copies of a duplicate is kept.
+Group membership comes from image content. File names decide the order of the output and which copy of a duplicate is kept: the first name among identical copies, or among near duplicates that each match all the others. Those near duplicates can differ in a few rows, so which one is kept can decide whether a short overlap with the next shot still joins.
 
 `scan` writes nothing unless you pass `--stitch <dir>`, which writes one `<first shot>-stitched.png` per group into that folder. It refuses to write into the scanned folder unless you also pass `--into-scanned-dir`, so the next scan won't find its own output. It never overwrites an existing file.
 
