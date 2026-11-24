@@ -68,6 +68,10 @@ cd fuzz && cargo +nightly fuzz run -s none <target> -- -max_total_time=600
 
 On macOS, `-s none` is required: AddressSanitizer deadlocks at start-up (it spins in `AsanInitFromRtl`), so a sanitized target never reaches its first input. On Linux, the default sanitizer works. `cargo afl build --release --no-default-features --features afl` builds the same targets for AFL++.
 
+### Browser captures
+
+`scripts/capture.ts` and `scripts/grade.ts` (README, Browser captures) capture synthetic pages in headless Chrome like a person and grade the stitch against the page with its `[data-fixed]` elements hidden and its header and footer drawn once. They find failure classes; each fixed class also gets a Rust test or a fuzz mode, which stay the landing gate. Pages under `tests/web/` are synthetic, take `?seed=`, and declare every element fixed to the window.
+
 ## Landing
 
 Commit on `work/<issue>` in your own worktree, then `swarm pr <issue>` and `swarm land <issue>`. Kata project `screenshot-stitch`. No GitHub CI. Scripts are bun TypeScript; Python only through `uv run`.

@@ -144,3 +144,15 @@ cargo fmt --check
 ```
 
 Test fixtures are synthetic images built in the tests, plus the reference pair. Scripts are TypeScript run with `bun`.
+
+### Browser captures
+
+`scripts/capture.ts` captures a page in headless Chrome (Chromium on Linux) the way a person would: from a seed it picks the window size, 1x or 2x pixels, scrollbars, uneven scroll steps, a hover position and a region crop per shot. It also captures the page with its fixed elements hidden, as the truth. Pages mark each element fixed to the window with `data-fixed="header|footer|side|banner|modal"` and take `?seed=`.
+
+```sh
+cargo build --release --locked
+bun scripts/capture.ts tests/web/article.html 5 /tmp/case-5
+bun scripts/grade.ts /tmp/case-5
+```
+
+`grade.ts` stitches the shuffled shots and prints one JSON line. The verdict is `pass`, `refused-ok` (refused, and the shots really leave a gap or hide part of the page), `MISS` (refused, though the shots cover the page with enough shared rows) or `WRONG` (an image that differs from the page with its header and footer drawn once, or any image for shots from two different pages). A folder holding two pages' captures (written with a prefix argument to `capture.ts`) is graded as must-refuse.
