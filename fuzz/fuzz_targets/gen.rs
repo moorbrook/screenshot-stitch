@@ -133,7 +133,28 @@ fn uniform(r: &[Pixel]) -> bool {
 /// overlap or shared columns fall below the documented minimum, or a true
 /// canvas over the documented limits.
 pub fn may_refuse(c: &Case, page: &Rows) -> Option<String> {
-    shortfall(c, page, 3)
+    accidental_bar(c, page).or_else(|| shortfall(c, page, 3))
+}
+
+/// A body row that every shot shows at the same screen row, over the
+/// columns they share at the left: fixed-bar detection may take it, and
+/// the rows beyond it that also agree, for a bar, which shrinks the
+/// evidence left at the joins.
+fn accidental_bar(c: &Case, page: &Rows) -> Option<String> {
+    let w = c.cuts.iter().map(|k| k.w).min()?;
+    let agree = |row: &dyn Fn(&Cut) -> usize| {
+        let first = &c.cuts[0];
+        c.cuts
+            .iter()
+            .all(|k| page[row(k)][k.x..k.x + w] == page[row(first)][first.x..first.x + w])
+    };
+    if agree(&|k| k.y) {
+        return Some("every shot's first body row agrees".into());
+    }
+    if agree(&|k| k.y + k.h - 1) {
+        return Some("every shot's last body row agrees".into());
+    }
+    None
 }
 
 /// Why scan may leave a shot out of every report list, if it may: a
