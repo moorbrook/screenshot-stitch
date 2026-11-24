@@ -315,16 +315,18 @@ fn discover(shots: &[Shot], floor: usize, split: bool) -> Result<Report> {
     edges.retain(|&(a, b), _| !removed[a] && !removed[b]);
 
     for component in components(shots.len(), &kept, &removed, &edges) {
-        if component.len() >= 2 {
-            match group(shots, &rank, &component, &edges, floor)? {
-                Checked::Joined(g) => {
-                    report.groups.push(g);
-                    continue;
-                }
-                Checked::Conflict(a) => report.ambiguous.push(a),
-                Checked::Refused(a) => report.unjoinable.push(a),
-            }
+        if component.len() < 2 {
+            continue;
         }
+        match group(shots, &rank, &component, &edges, floor)? {
+            Checked::Joined(g) => {
+                report.groups.push(g);
+                continue;
+            }
+            Checked::Conflict(a) => report.ambiguous.push(a),
+            Checked::Refused(a) => report.unjoinable.push(a),
+        }
+
         if split {
             let search = PartSearch {
                 shots,
@@ -363,18 +365,11 @@ impl PartSearch<'_> {
         ids.sort_unstable_by_key(|&i| self.rank[i]);
         self.cover(&ids, &mut Vec::new(), 0)?;
         self.merge_parts()?;
-        for i in ids {
-            if !self.best.iter().any(|g| g.ids.contains(&i)) {
-                let reason = if self.visits >= matcher::SEARCH_LIMIT {
-                    "outside the best part cover found before the search limit"
-                } else {
-                    "outside the selected parts"
-                };
-                report.unjoinable.push(Ambiguous {
-                    shots: names(self.shots, &[i]),
-                    reason: reason.into(),
-                });
-            }
+        if self.visits >= matcher::SEARCH_LIMIT && self.covered < ids.len() {
+            report.ambiguous.push(Ambiguous {
+                shots: names(self.shots, &ids),
+                reason: "part search reached its limit".into(),
+            });
         }
         report.groups.extend(self.best);
         Ok(())
