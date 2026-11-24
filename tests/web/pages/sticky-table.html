@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!-- Admin table: a fixed app bar (data-fixed "header") and a long zebra
+     table whose header row sticks below the app bar once the table reaches
+     it (data-fixed "header" while stuck), so it is absent from the first
+     screen and present in every later one. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Members</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.4 system-ui, sans-serif; color: #172b4d; background: #f4f5f7; padding-top: 56px; }
+#app { position: fixed; top: 0; left: 0; right: 0; height: 56px; background: #0747a6; color: #fff; display: flex; align-items: center; gap: 22px; padding: 0 24px; font-size: 15px; z-index: 9; }
+#app b { font-size: 18px; margin-right: 14px; }
+#app .me { margin-left: auto; width: 32px; height: 32px; border-radius: 50%; background: #ffab00; }
+.head { padding: 26px 32px 10px; }
+h1 { margin: 0 0 6px; font-size: 26px; }
+.muted { color: #5e6c84; }
+.chips { display: flex; gap: 8px; margin: 16px 0 6px; flex-wrap: wrap; }
+.chips span { background: #fff; border: 1px solid #c1c7d0; border-radius: 14px; padding: 4px 12px; }
+.chips span.on { background: #deebff; border-color: #4c9aff; color: #0747a6; }
+.card { margin: 10px 32px 40px; background: #fff; border-radius: 8px; box-shadow: 0 1px 2px rgba(9,30,66,.2); }
+table { border-collapse: separate; border-spacing: 0; width: 100%; }
+thead { position: sticky; top: 56px; z-index: 2; }
+th { height: 40px; background: #ebecf0; text-align: left; padding: 0 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #42526e; border-bottom: 2px solid #c1c7d0; }
+td { padding: 8px 14px; border-bottom: 1px solid #ebecf0; white-space: nowrap; }
+tbody tr:nth-child(even) td { background: #fafbfc; }
+.av { display: inline-block; width: 24px; height: 24px; border-radius: 50%; vertical-align: middle; margin-right: 8px; }
+.st { display: inline-block; border-radius: 3px; padding: 1px 7px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.s0 { background: #e3fcef; color: #006644; } .s1 { background: #fffae6; color: #974f0c; } .s2 { background: #ffebe6; color: #bf2600; } .s3 { background: #eae6ff; color: #403294; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pager { display: flex; justify-content: space-between; padding: 14px 18px; color: #5e6c84; }
+</style></head><body>
+<div id="app"><b id="org"></b><span>Projects</span><span>Members</span><span>Billing</span><span>Settings</span><span class="me"></span></div>
+<div class="head"><h1>Members</h1><div class="muted" id="sub"></div><div class="chips" id="chips"></div></div>
+<div class="card"><table><thead id="thead"><tr><th>#</th><th>Name</th><th>Address</th><th>Role</th><th>Status</th><th>Last active</th><th class="num">Seats</th><th class="num">Spend</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="pager"><span id="count"></span><span>‹ Previous · Next ›</span></div></div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+// Marks a sticky element data-fixed=<kind> while it is stuck to the window.
+function markStuck(el, kind) {
+  const top = parseFloat(getComputedStyle(el).top) || 0;
+  const natural = el.getBoundingClientRect().top + scrollY;
+  const update = () => {
+    const stuck = natural - scrollY < top - 0.5 && Math.abs(el.getBoundingClientRect().top - top) < 1;
+    if (stuck) el.dataset.fixed = kind; else delete el.dataset.fixed;
+  };
+  addEventListener("scroll", update, { passive: true });
+  update();
+}
+const $ = (id) => document.getElementById(id);
+
+$("org").textContent = cap(coin());
+$("sub").textContent = sentence(10, 16);
+$("chips").innerHTML = ["All", "Admins", "Billing", "Guests", "Suspended", "Invited"].map((c, i) => `<span class="${i === 0 ? "on" : ""}">${c}</span>`).join("");
+const roles = ["Owner", "Admin", "Member", "Member", "Member", "Guest", "Billing"];
+const states = ["Active", "Pending", "Suspended", "Invited"];
+const n = int(130, 170);
+let rows = "";
+for (let i = 1; i <= n; i++) {
+  const first = cap(coin()), last = cap(coin());
+  const st = rand() < 0.7 ? 0 : int(1, 3);
+  const h = int(0, 359);
+  rows += `<tr><td class="muted">${1000 + i}</td><td><span class="av" style="background: hsl(${h} 55% 60%)"></span>${first} ${last}</td>` +
+    `<td class="muted">${first.toLowerCase()}.${last.toLowerCase()}@${coin()}.test</td><td>${pick(roles)}</td>` +
+    `<td><span class="st s${st}">${states[st]}</span></td><td>${int(1, 59)} ${pick(["minutes", "hours", "days"])} ago</td>` +
+    `<td class="num">${int(1, 40)}</td><td class="num">$${(int(0, 900000) / 100).toFixed(2)}</td></tr>`;
+}
+$("rows").innerHTML = rows;
+$("count").textContent = `Showing 1-${n} of ${n + int(100, 4000)}`;
+$("app").dataset.fixed = "header";
+markStuck($("thead"), "header");
+</script></body></html>

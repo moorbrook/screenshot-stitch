@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<!-- Social feed: a top bar that hides while scrolling down and returns on a
+     step back up (data-fixed "header"), a "New posts" pill near the top in
+     the middle of the feed (data-fixed "banner"), and photos that load lazily:
+     a grey placeholder until the whole photo is in view, clear of the bar and
+     the pill, the picture from then on. A photo cut off at the bottom of one
+     shot is a placeholder there and the picture in the next, so every loaded
+     row is shown loaded somewhere. Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Feed</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: #0f1419; background: #fff; padding-top: 60px; }
+#top { position: fixed; top: 0; left: 0; right: 0; height: 54px; background: #fff; border-bottom: 1px solid #eff3f4; display: flex; align-items: center; justify-content: center; gap: 40px; font-weight: 700; z-index: 9; }
+#top span { padding: 15px 4px; }
+#top span.on { border-bottom: 4px solid #1d9bf0; }
+#pill { position: fixed; top: 70px; left: 50%; margin-left: -64px; width: 128px; height: 36px; border-radius: 18px; background: #1d9bf0; color: #fff; text-align: center; line-height: 36px; font-weight: 700; box-shadow: 0 3px 10px rgba(0,0,0,.2); z-index: 10; display: none; }
+.feed { width: 600px; margin: 0 auto; border-left: 1px solid #eff3f4; border-right: 1px solid #eff3f4; }
+.post { display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #eff3f4; }
+.av { flex: none; width: 44px; height: 44px; border-radius: 50%; }
+.body { flex: 1; min-width: 0; }
+.who b { margin-right: 4px; }
+.who span { color: #536471; }
+.text { margin: 2px 0 8px; }
+.media { width: 100%; border-radius: 14px; border: 1px solid #cfd9de; overflow: hidden; background: #e7ecf0; }
+.media canvas { display: block; width: 100%; height: auto; }
+.bar { display: flex; justify-content: space-between; max-width: 420px; color: #536471; font-size: 13px; margin-top: 8px; }
+.end { text-align: center; color: #536471; padding: 30px 0 60px; }
+</style></head><body>
+<div id="top"><span class="on">For you</span><span>Following</span><span>Lists</span></div>
+<div id="pill">↑ New posts</div>
+<div class="feed" id="feed"></div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const $ = (id) => document.getElementById(id);
+
+const people = Array.from({ length: 9 }, () => [cap(coin()) + " " + cap(coin()), "@" + coin(), int(0, 359)]);
+let html = "";
+const photos = [];
+for (let i = int(28, 36); i > 0; i--) {
+  const [name, handle, h] = pick(people);
+  let media = "";
+  if (rand() < 0.45) {
+    const ratio = pick([0.5, 0.5625]);
+    photos.push({ id: photos.length, seed: int(1, 1e9) });
+    media = `<div class="media"><canvas data-photo="${photos.length - 1}" width="566" height="${Math.round(566 * ratio)}" style="visibility:hidden"></canvas></div>`;
+  }
+  html += `<div class="post"><div class="av" style="background: linear-gradient(135deg, hsl(${h} 70% 55%), hsl(${(h + 70) % 360} 70% 40%))"></div><div class="body">` +
+    `<div class="who"><b>${name}</b><span>${handle} · ${int(1, 23)}h</span></div><div class="text">${sentence(8, 30)}${rand() < 0.3 ? " " + sentence(5, 14) : ""}</div>${media}` +
+    `<div class="bar"><span>💬 ${int(0, 300)}</span><span>🔁 ${int(0, 900)}</span><span>♥ ${int(0, 9000)}</span><span>📊 ${int(1, 99)}k</span></div></div></div>`;
+}
+html += `<div class="end">You're all caught up</div>`;
+$("feed").innerHTML = html;
+
+// A landscape drawn from the photo's own seed.
+function paint(c, seed) {
+  const r = rng(seed), g = c.getContext("2d"), w = c.width, ht = c.height;
+  const sky = g.createLinearGradient(0, 0, 0, ht);
+  const hue = Math.floor(r() * 360);
+  sky.addColorStop(0, `hsl(${hue} 60% 55%)`); sky.addColorStop(1, `hsl(${(hue + 40) % 360} 70% 85%)`);
+  g.fillStyle = sky; g.fillRect(0, 0, w, ht);
+  g.fillStyle = `hsl(${(hue + 180) % 360} 90% 80%)`;
+  g.beginPath(); g.arc(w * (0.2 + 0.6 * r()), ht * (0.15 + 0.3 * r()), 20 + 30 * r(), 0, 7); g.fill();
+  for (let layer = 0; layer < 4; layer++) {
+    g.fillStyle = `hsl(${(hue + 100 + layer * 15) % 360} 35% ${45 - layer * 9}%)`;
+    g.beginPath(); g.moveTo(0, ht);
+    let y = ht * (0.45 + layer * 0.12);
+    for (let x = 0; x <= w; x += 12) { y += (r() - 0.5) * 18; g.lineTo(x, y); }
+    g.lineTo(w, ht); g.fill();
+  }
+}
+const canvases = [...document.querySelectorAll("canvas[data-photo]")];
+function load() {
+  for (const c of canvases) {
+    if (c.dataset.done) continue;
+    const r = c.getBoundingClientRect();
+    if (r.top >= 120 && r.bottom <= innerHeight - 24) {
+      paint(c, photos[Number(c.dataset.photo)].seed);
+      c.style.visibility = "visible";
+      c.dataset.done = "1";
+    }
+  }
+}
+
+const bar = $("top"), pill = $("pill");
+bar.dataset.fixed = "header";
+pill.dataset.fixed = "banner";
+let last = 0;
+function chrome() {
+  const y = scrollY;
+  bar.style.display = y < 60 || y < last ? "flex" : "none";
+  pill.style.display = y > 1400 && y < 3200 ? "block" : "none";
+  last = y;
+}
+addEventListener("scroll", () => { load(); chrome(); }, { passive: true });
+load(); chrome();
+</script></body></html>

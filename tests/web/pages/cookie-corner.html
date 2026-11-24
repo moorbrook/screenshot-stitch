@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<!-- Long blog post with two fixed corner widgets that are not full-width
+     bars: a consent card at the bottom left (data-fixed "banner"), which the
+     site dismisses once the reader has scrolled two screens, and a round
+     help button at the bottom right (data-fixed "footer"), always shown.
+     Content from ?seed=<n> (default 1). -->
+<html><head><meta charset="utf-8"><title>Blog</title><style>
+* { box-sizing: border-box; }
+body { margin: 0; font: 19px/1.7 Georgia, "DejaVu Serif", serif; color: #292929; background: #fff; }
+.site { display: flex; align-items: center; gap: 24px; max-width: 1100px; margin: 0 auto; padding: 22px 32px; font: 15px system-ui, sans-serif; border-bottom: 1px solid #eee; }
+.site b { font: 700 24px Georgia, serif; margin-right: auto; }
+article { max-width: 700px; margin: 0 auto; padding: 48px 24px 120px; }
+.kicker { font: 600 13px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .08em; color: #b4462b; }
+h1 { font-size: 44px; line-height: 1.15; margin: 10px 0 16px; }
+.dek { font-size: 22px; color: #6b6b6b; margin: 0 0 22px; }
+.by { display: flex; align-items: center; gap: 12px; font: 14px system-ui, sans-serif; color: #6b6b6b; margin-bottom: 34px; }
+.av { width: 40px; height: 40px; border-radius: 50%; }
+h2 { font: 700 27px system-ui, sans-serif; margin: 46px 0 12px; }
+figure { margin: 34px -60px; }
+.img { height: 380px; border-radius: 4px; }
+figcaption { font: 14px system-ui, sans-serif; color: #757575; text-align: center; margin-top: 8px; }
+blockquote { margin: 34px 0; padding-left: 22px; border-left: 3px solid #292929; font-style: italic; font-size: 24px; line-height: 1.5; }
+.tags { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 40px; font: 14px system-ui, sans-serif; }
+.tags span { background: #f2f2f2; border-radius: 16px; padding: 5px 14px; }
+#consent { position: fixed; left: 20px; bottom: 20px; width: 370px; height: 150px; overflow: hidden; background: #fff; border: 1px solid #ddd; border-radius: 14px; box-shadow: 0 8px 28px rgba(0,0,0,.18); padding: 14px 18px; font: 13px/1.45 system-ui, sans-serif; z-index: 9; }
+#consent b { display: block; font-size: 15px; margin-bottom: 4px; }
+#consent .btns { position: absolute; left: 18px; right: 18px; bottom: 14px; display: flex; gap: 10px; }
+#consent .btns span { flex: 1; text-align: center; border-radius: 8px; padding: 5px 0; border: 1px solid #292929; font-weight: 600; }
+#consent .btns span.ok { background: #292929; color: #fff; }
+#help { position: fixed; right: 24px; bottom: 24px; width: 58px; height: 58px; border-radius: 50%; background: #1a8917; color: #fff; font: 700 26px/58px system-ui, sans-serif; text-align: center; box-shadow: 0 6px 18px rgba(0,0,0,.22); z-index: 9; }
+</style></head><body>
+<div class="site"><b id="blog"></b><span>Latest</span><span>Essays</span><span>Archive</span><span>About</span><span>Subscribe</span></div>
+<article id="post"></article>
+<div id="consent"><b>Cookies on this site</b><span id="ctext"></span><div class="btns"><span class="ok">Accept all</span><span>Settings</span></div></div>
+<div id="help">?</div>
+<script>
+// Seeded content: ?seed=<n> (default 1) drives a mulberry32 generator.
+const SEED = Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("seed")) || 1));
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rand = rng(SEED);
+const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+const pick = (a) => a[Math.floor(rand() * a.length)];
+const cap = (w) => w[0].toUpperCase() + w.slice(1);
+const SYL = "ka lo ven tir mo sa ri dun el qua bre nox ul fen ar ti sol mi vor pe".split(" ");
+const coin = () => { let w = ""; for (let i = int(2, 3); i > 0; i--) w += pick(SYL); return w; };
+const WORDS = ("the a of to and in for with on by from over under after before every some each most few " +
+  "new old quiet clear dark light small large narrow wide early late simple careful steady rough " +
+  "system value request layout window border column signal update record field option branch commit " +
+  "review module render buffer cache index query table filter metric sample stream event handler " +
+  "profile session channel message member draft notice report summary detail status target result " +
+  "output input source region cluster service worker queue batch garden river harbor lantern meadow " +
+  "pebble timber canvas copper marble thistle orchard ribbon saddle velvet walnut").split(" ");
+const words = (lo, hi) => Array.from({ length: int(lo, hi) }, () => pick(WORDS)).join(" ");
+const sentence = (lo = 6, hi = 16) => cap(words(lo, hi)) + ".";
+const para = (lo = 2, hi = 5) => Array.from({ length: int(lo, hi) }, () => sentence()).join(" ");
+const $ = (id) => document.getElementById(id);
+
+$("blog").textContent = "The " + cap(coin());
+$("ctext").textContent = sentence(10, 14);
+const ah = int(0, 359);
+let p = `<div class="kicker">${words(1, 2)}</div><h1>${cap(words(5, 9))}</h1><p class="dek">${sentence(12, 20)}</p>` +
+  `<div class="by"><div class="av" style="background: linear-gradient(135deg, hsl(${ah} 60% 60%), hsl(${(ah + 90) % 360} 60% 40%))"></div><div><b>${cap(coin())} ${cap(coin())}</b><br>${int(4, 18)} min read · ${pick(["Mar", "Apr", "May", "Jun", "Sep", "Oct"])} ${int(1, 28)}</div></div>`;
+for (let s = 0; s < int(6, 8); s++) {
+  if (s > 0) p += `<h2>${cap(words(3, 6))}</h2>`;
+  for (let k = int(2, 4); k > 0; k--) p += `<p>${para(3, 5)}</p>`;
+  const r = rand();
+  if (r < 0.35) {
+    const h = int(0, 359);
+    p += `<figure><div class="img" style="background: radial-gradient(ellipse at ${int(10, 90)}% ${int(60, 90)}%, hsl(${h} 50% 30%) 0 30%, transparent 31%), radial-gradient(circle at ${int(15, 85)}% ${int(15, 40)}%, hsl(${(h + 30) % 360} 90% 85%) 0 ${int(30, 60)}px, transparent ${int(61, 90)}px), linear-gradient(hsl(${(h + 200) % 360} 60% 70%), hsl(${(h + 160) % 360} 50% 88%))"></div><figcaption>${sentence(6, 12)}</figcaption></figure>`;
+  } else if (r < 0.6) p += `<blockquote>${sentence(12, 22)}</blockquote>`;
+}
+p += `<div class="tags">${Array.from({ length: int(3, 6) }, () => `<span>${cap(words(1, 2))}</span>`).join("")}</div>`;
+$("post").innerHTML = p;
+
+const consent = $("consent");
+consent.dataset.fixed = "banner";
+$("help").dataset.fixed = "footer";
+// Consent is taken as given once the reader is two screens down.
+function implied() { if (scrollY > 2 * innerHeight) consent.style.display = "none"; }
+addEventListener("scroll", implied, { passive: true });
+</script></body></html>
