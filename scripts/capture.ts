@@ -1,10 +1,11 @@
 // Captures one page the way a person would and writes a case folder that
 // grade.ts can judge without a browser.
-// Usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix]
-// The page gets ?seed=<seed>. The seed also draws the capture: window size,
-// 1x or 2x pixels, scrollbars shown or not, uneven scroll steps (mostly 40-80%
-// of the window, sometimes a nudge, a step back up or a jump of up to 95%), a
-// hover position and a region crop per shot (edges up to 60 px in at the
+// Usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix] [step seed]
+// The page gets ?seed=<seed>. The seed also draws the window: size, 1x or 2x
+// pixels, scrollbars shown or not. The step seed (default: the seed) draws
+// the rest: uneven scroll steps (mostly 40-80% of the window less its header
+// and footer bars, sometimes a nudge, a step back up or a jump of up to 95%),
+// a hover position and a region crop per shot (edges up to 60 px in at the
 // sides, 20 px at top and bottom).
 // Writes <prefix>shot-NN.png, <prefix>truth.png (the page with every
 // [data-fixed] element hidden) and <prefix>manifest.json: each shot's page
@@ -14,29 +15,38 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { launch } from "./cdp.ts";
 
-const [target, seedArg, outArg, prefix = ""] = process.argv.slice(2);
+const [target, seedArg, outArg, prefix = "", stepSeedArg] = process.argv.slice(2);
 if (target === undefined || seedArg === undefined || outArg === undefined)
-  throw new Error("usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix]");
+  throw new Error("usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix] [step seed]");
 const seed = Number(seedArg);
 if (!Number.isSafeInteger(seed) || seed < 1) throw new Error(`seed must be a positive integer, got ${seedArg}`);
+// The window comes from the seed; the steps, hovers and crops from the step
+// seed (default: the seed), so two pages of a must-refuse case can share a
+// window yet be shot at different places.
+const stepSeed = stepSeedArg === undefined ? seed : Number(stepSeedArg);
+if (!Number.isSafeInteger(stepSeed) || stepSeed < 1) throw new Error(`step seed must be a positive integer, got ${stepSeedArg}`);
 const out = resolve(outArg);
 mkdirSync(out, { recursive: true });
 
-// mulberry32, so a capture repeats from its seed.
-let state = seed >>> 0;
-function rand(): number {
-  state = (state + 0x6d2b79f5) >>> 0;
-  let t = state;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+// mulberry32, so a capture repeats from its seeds.
+function generator(seedValue: number): () => number {
+  let state = seedValue >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
 }
+let rand = generator(seed);
 const between = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
 
 const width = between(1000, 1600);
 const height = between(600, 1000);
 const scale = rand() < 0.5 ? 1 : 2;
 const scrollbars = rand() < 0.5;
+if (stepSeed !== seed) rand = generator(stepSeed + 0x9e3779b9);
 const parsedUrl = /^https?:/.test(target) ? new URL(target) : pathToFileURL(resolve(target));
 parsedUrl.searchParams.set("seed", String(seed));
 const url = parsedUrl.href;
@@ -87,12 +97,18 @@ for (let guard = 0; guard < 200; guard++) {
   await b.capture({ clip: { x: left, y: at + top, width: right - left, height: bottom - top, scale: 1 } }, join(out, file));
   shots.push({ file, y: at, top, bottom, left, right, fixed: await fixedNow() });
   if (at + viewH >= total) break;
+  // A person scrolls by what moves: the window less the header and footer
+  // bars on screen now.
+  const bars = shots[shots.length - 1]?.fixed
+    .filter((r) => r.kind === "header" || r.kind === "footer")
+    .reduce((sum, r) => sum + Math.max(0, Math.min(r.y + r.h, viewH) - Math.max(r.y, 0)), 0) ?? 0;
+  const moving = Math.max(viewH - bars, 120);
   const roll = rand();
   const step =
     roll < 0.1 ? between(40, 120)
     : roll < 0.15 ? -between(100, 300)
-    : roll < 0.2 ? between(Math.floor(viewH * 0.8), Math.floor(viewH * 0.95))
-    : between(Math.floor(viewH * 0.4), Math.floor(viewH * 0.8));
+    : roll < 0.2 ? between(Math.floor(moving * 0.8), Math.floor(moving * 0.95))
+    : between(Math.floor(moving * 0.4), Math.floor(moving * 0.8));
   y = Math.max(0, Math.min(at + step, total - viewH));
 }
 // Truth: the page with its fixed elements hidden (layout unchanged).
