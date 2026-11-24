@@ -1,0 +1,159 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["numpy", "pillow"]
+# ///
+"""Judge one captured case (see capture.ts). Prints one JSON line.
+
+Usage: grade.py <case dir> <expect: stitch|refuse> <stitch exit code> [stitched.png]
+
+Fairness: shots sorted down the page, each consecutive pair (a shot inside
+another adds nothing) must share MIN_UNCOVERED page rows that no header,
+footer or modal covers in either shot, and every page row in the shots' span
+must be shown in some shot outside its banners, headers, footers and modals.
+
+Expected image, over the union of the shots' regions: the page with its
+fixed elements hidden (truth.png), the header once from the topmost shot and
+the footer once from the bottommost. Side columns (and a visible scrollbar)
+are masked: their drawing rule is undecided (kata 5w25).
+
+Verdicts: pass; refused-ok (refused an unfair case); MISS (refused a fair
+case); WRONG (an image for a must-refuse case, a size mismatch, or more than
+MAX_DIFF_SHARE of the unmasked rows differing, or a run of MAX_RUN
+CSS rows differing)."""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+MIN_UNCOVERED = 30  # CSS rows
+MAX_DIFF_SHARE = 0.02
+MAX_RUN = 12  # CSS rows: a differing block this tall is wrong
+BARS = {"header", "footer", "modal"}
+HIDES = {"header", "footer", "modal", "banner"}
+
+case, expect, code = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+stitched = sys.argv[4] if len(sys.argv) > 4 else None
+manifests = sorted(case.glob("*manifest.json"))
+result: dict = {"case": case.name, "expect": expect, "exit": code}
+
+
+def verdict(v: str, **extra) -> None:
+    result.update(extra, verdict=v)
+    print(json.dumps(result))
+    sys.exit(0)
+
+
+if expect == "refuse":
+    verdict("pass" if code != 0 else "WRONG", why=None if code != 0 else "stitched a must-refuse case")
+
+m = json.loads(manifests[0].read_text())
+s = m["scale"]
+shots = m["shots"]
+
+
+def covered(shot: dict, kinds: set) -> list[tuple[int, int]]:
+    """Page-row spans the shot's fixed elements of these kinds cover."""
+    spans = []
+    for r in shot["fixed"]:
+        if r["kind"] in kinds:
+            spans.append((shot["y"] + max(r["y"], shot["top"]), shot["y"] + min(r["y"] + r["h"], shot["bottom"])))
+    return spans
+
+
+def rows(shot: dict) -> tuple[int, int]:
+    return shot["y"] + shot["top"], shot["y"] + shot["bottom"]
+
+
+# Fairness.
+order = sorted(shots, key=lambda t: (rows(t)[0], -rows(t)[1]))
+narrowest = None
+reach_shot = order[0]
+for t in order[1:]:
+    if rows(t)[1] <= rows(reach_shot)[1]:
+        continue
+    lo, hi = rows(t)[0], rows(reach_shot)[1]
+    free = np.ones(max(hi - lo, 0), dtype=bool)
+    for a, b in covered(t, BARS) + covered(reach_shot, BARS):
+        free[max(a - lo, 0) : max(min(b, hi) - lo, 0)] = False
+    n = int(free.sum())
+    narrowest = n if narrowest is None else min(narrowest, n)
+    reach_shot = t
+y0 = min(rows(t)[0] for t in shots)
+y1 = max(rows(t)[1] for t in shots)
+# The topmost shot's header and the bottommost's footer are where the output
+# draws them, so the rows under them count as shown.
+first = min(shots, key=lambda t: rows(t)[0])
+last = max(shots, key=lambda t: rows(t)[1])
+shown = np.zeros(y1 - y0, dtype=bool)
+for t in shots:
+    a, b = rows(t)
+    seen = np.ones(b - a, dtype=bool)
+    kinds = HIDES - ({"header"} if t is first else set()) - ({"footer"} if t is last else set())
+    for c, d in covered(t, kinds):
+        seen[max(c - a, 0) : max(min(d, b) - a, 0)] = False
+    shown[a - y0 : b - y0] |= seen
+hidden_rows = int((~shown).sum())
+fair = narrowest is not None and narrowest >= MIN_UNCOVERED and hidden_rows == 0
+result.update(narrowest_uncovered=narrowest, rows_never_shown=hidden_rows, fair=fair)
+
+if code != 0:
+    verdict("MISS" if fair else "refused-ok")
+
+# Expected image.
+x0 = min(t["left"] for t in shots)
+x1 = max(t["right"] for t in shots)
+H, W = (y1 - y0) * s, (x1 - x0) * s
+truth = np.asarray(Image.open(case / f"{manifests[0].name.removesuffix('manifest.json')}truth.png").convert("RGB"), dtype=np.int16)
+expected = np.zeros((H, W, 3), dtype=np.int16)
+mask = np.ones((H, W), dtype=bool)
+th, tw = truth.shape[:2]
+part = truth[y0 * s : min(y1 * s, th), x0 * s : min(x1 * s, tw)]
+expected[: part.shape[0], : part.shape[1]] = part
+mask[:, part.shape[1] :] = False  # beyond the page (a scrollbar column)
+mask[part.shape[0] :, :] = False
+
+
+def paste(shot: dict, kind: str) -> None:
+    img = np.asarray(Image.open(case / shot["file"]).convert("RGB"), dtype=np.int16)
+    for r in shot["fixed"]:
+        if r["kind"] != kind:
+            continue
+        ra = max(r["y"], shot["top"])
+        rb = min(r["y"] + r["h"], shot["bottom"])
+        ca = max(r["x"], shot["left"])
+        cb = min(r["x"] + r["w"], shot["right"])
+        if rb <= ra or cb <= ca:
+            continue
+        src = img[int((ra - shot["top"]) * s) : int((rb - shot["top"]) * s), int((ca - shot["left"]) * s) : int((cb - shot["left"]) * s)]
+        ty, tx = int((shot["y"] + ra - y0) * s), int((ca - x0) * s)
+        expected[ty : ty + src.shape[0], tx : tx + src.shape[1]] = src
+        mask[ty : ty + src.shape[0], tx : tx + src.shape[1]] = True
+
+
+paste(first, "header")
+paste(last, "footer")
+for t in shots:
+    for r in t["fixed"]:
+        if r["kind"] == "side":
+            mask[:, max(int((r["x"] - x0) * s), 0) : max(int((r["x"] + r["w"] - x0) * s), 0)] = False
+
+out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
+result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
+if out.shape[:2] != (H, W):
+    verdict("WRONG", why="size")
+bad = (np.abs(out - expected).max(axis=2) > 8) & mask
+bad_row = bad.mean(axis=1) > 0.005
+bad_rows = np.flatnonzero(bad_row)
+# Hover marks are short runs of rows; a misplaced shot, a repeated bar or a
+# leftover banner is a long one.
+edges = np.flatnonzero(np.diff(np.concatenate(([0], bad_row.astype(np.int8), [0]))))
+runs = edges[1::2] - edges[0::2]
+longest = int(runs.max()) if runs.size else 0
+share = bad_rows.size / max(H, 1)
+result.update(diff_rows=int(bad_rows.size), longest_run=longest, first_diff_row=int(bad_rows[0]) if bad_rows.size else None)
+if longest >= MAX_RUN * s:
+    verdict("WRONG", why="a differing block")
+verdict("pass" if share <= MAX_DIFF_SHARE else "WRONG", why=None if share <= MAX_DIFF_SHARE else "pixels")

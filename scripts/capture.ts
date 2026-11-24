@@ -1,0 +1,109 @@
+// Captures one page the way a person would and writes a case folder that
+// grade.ts can judge without a browser.
+// Usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix]
+// The page gets ?seed=<seed>. The seed also draws the capture: window size,
+// 1x or 2x pixels, scrollbars shown or not, uneven scroll steps (mostly 40-80%
+// of the window, sometimes a nudge, a step back up or a jump of up to 95%), a
+// hover position and a region crop per shot (edges up to 60 px in at the
+// sides, 20 px at top and bottom).
+// Writes <prefix>shot-NN.png, <prefix>truth.png (the page with every
+// [data-fixed] element hidden) and <prefix>manifest.json: each shot's page
+// position, crop and the window rectangles of its fixed elements.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { launch } from "./cdp.ts";
+
+const [target, seedArg, outArg, prefix = ""] = process.argv.slice(2);
+if (target === undefined || seedArg === undefined || outArg === undefined)
+  throw new Error("usage: bun scripts/capture.ts <page.html|url> <seed> <out dir> [prefix]");
+const seed = Number(seedArg);
+if (!Number.isSafeInteger(seed)) throw new Error(`bad seed ${seedArg}`);
+const out = resolve(outArg);
+mkdirSync(out, { recursive: true });
+
+// mulberry32, so a capture repeats from its seed.
+let state = seed >>> 0;
+function rand(): number {
+  state = (state + 0x6d2b79f5) >>> 0;
+  let t = state;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+}
+const between = (lo: number, hi: number) => lo + Math.floor(rand() * (hi - lo + 1));
+
+const width = between(1000, 1600);
+const height = between(600, 1000);
+const scale = rand() < 0.5 ? 1 : 2;
+const scrollbars = rand() < 0.5;
+const base = /^https?:/.test(target) ? target : `file://${resolve(target)}`;
+const url = `${base}${base.includes("?") ? "&" : "?"}seed=${seed}`;
+
+type Rect = { kind: string; x: number; y: number; w: number; h: number };
+type Shot = { file: string; y: number; top: number; bottom: number; left: number; right: number; fixed: Rect[] };
+
+const b = await launch(scrollbars);
+await b.call("Page.enable");
+await b.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+await b.call("Page.navigate", { url });
+await b.evaluate("new Promise(r => document.readyState === 'complete' ? r() : addEventListener('load', r))");
+await b.settle();
+// The page area, and the whole window: a visible scrollbar lies between them.
+const viewW = await b.number("document.documentElement.clientWidth");
+const viewH = await b.number("document.documentElement.clientHeight");
+const winW = await b.number("innerWidth");
+const fixedNow = async (): Promise<Rect[]> => {
+  const v: unknown = await b.evaluate(`[...document.querySelectorAll('[data-fixed]')].flatMap(e => {
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    if (s.display === 'none' || s.visibility === 'hidden' || r.width === 0 || r.height === 0) return [];
+    if (r.bottom <= 0 || r.top >= innerHeight) return [];
+    return [{ kind: e.dataset.fixed, x: r.left, y: r.top, w: r.width, h: r.height }];
+  })`);
+  const rects: Rect[] = [];
+  if (Array.isArray(v))
+    for (const r of v)
+      if (typeof r === "object" && r !== null && "kind" in r && "x" in r && "y" in r && "w" in r && "h" in r)
+        rects.push({ kind: String(r.kind), x: Number(r.x), y: Number(r.y), w: Number(r.w), h: Number(r.h) });
+  // A visible scrollbar is a fixed column whose thumb moves.
+  if (winW > viewW) rects.push({ kind: "side", x: viewW, y: 0, w: winW - viewW, h: viewH });
+  return rects;
+};
+
+const shots: Shot[] = [];
+let y = 0;
+for (let guard = 0; guard < 200; guard++) {
+  const total = await b.number("document.scrollingElement.scrollHeight");
+  await b.evaluate(`scrollTo({ top: ${y}, behavior: 'instant' })`);
+  await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: between(0, viewW - 1), y: between(0, viewH - 1) });
+  await b.settle();
+  const at = await b.number("scrollY");
+  const left = between(0, 60);
+  const right = winW - between(0, 60);
+  const top = between(0, 20);
+  const bottom = viewH - between(0, 20);
+  const file = `${prefix}shot-${String(shots.length).padStart(2, "0")}.png`;
+  await b.capture({ clip: { x: left, y: at + top, width: right - left, height: bottom - top, scale: 1 } }, join(out, file));
+  shots.push({ file, y: at, top, bottom, left, right, fixed: await fixedNow() });
+  if (at + viewH >= total) break;
+  const roll = rand();
+  const step =
+    roll < 0.1 ? between(40, 120)
+    : roll < 0.15 ? -between(100, 300)
+    : roll < 0.2 ? between(Math.floor(viewH * 0.8), Math.floor(viewH * 0.95))
+    : between(Math.floor(viewH * 0.4), Math.floor(viewH * 0.8));
+  y = Math.max(0, Math.min(at + step, total - viewH));
+}
+// Truth: the page with its fixed elements hidden (layout unchanged).
+await b.evaluate(`(() => { const s = document.createElement('style');
+  s.textContent = '[data-fixed]{visibility:hidden !important}'; document.head.append(s); })()`);
+await b.evaluate("scrollTo({ top: 0, behavior: 'instant' })");
+await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+await b.settle();
+const total = await b.number("document.scrollingElement.scrollHeight");
+await b.capture({ captureBeyondViewport: true, clip: { x: 0, y: 0, width: viewW, height: total, scale: 1 } }, join(out, `${prefix}truth.png`));
+writeFileSync(
+  join(out, `${prefix}manifest.json`),
+  JSON.stringify({ page: target, url, seed, window: [width, height], scale, scrollbars, viewW, viewH, winW, total, shots }, null, 1),
+);
+b.close();
+process.exit(0);
