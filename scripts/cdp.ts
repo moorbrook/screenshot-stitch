@@ -9,6 +9,9 @@ const chrome =
   process.env.CHROME ??
   (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/chromium");
 
+/** The longest one DevTools command may take (a full-page capture is the slowest). */
+const COMMAND_MS = 60_000;
+
 type Reply = { id?: number; result?: Record<string, unknown>; error?: { message: string } };
 
 export type Browser = {
@@ -41,20 +44,32 @@ export async function launch(scrollbars: boolean): Promise<Browser> {
   if (typeof tab !== "object" || tab === null || !("webSocketDebuggerUrl" in tab) || typeof tab.webSocketDebuggerUrl !== "string")
     throw new Error("no debugger URL");
   const socket = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((ok) => socket.addEventListener("open", ok, { once: true }));
+  await new Promise((ok, fail) => {
+    socket.addEventListener("open", ok, { once: true });
+    socket.addEventListener("error", () => fail(new Error("DevTools connection failed")), { once: true });
+  });
   let next = 0;
-  const waiting = new Map<number, (r: Reply) => void>();
+  // Each command settles on its reply, on the socket closing, or after
+  // COMMAND_MS, so a lost tab cannot hang a capture.
+  const waiting = new Map<number, { ok: (r: Reply) => void; fail: (e: Error) => void }>();
   socket.addEventListener("message", (m) => {
     const reply: Reply = JSON.parse(String(m.data));
-    if (reply.id !== undefined) waiting.get(reply.id)?.(reply);
+    if (reply.id !== undefined) waiting.get(reply.id)?.ok(reply);
+  });
+  socket.addEventListener("close", () => {
+    for (const w of waiting.values()) w.fail(new Error("DevTools connection closed"));
+    waiting.clear();
   });
   const call = async (method: string, params: Record<string, unknown> = {}) => {
     const id = ++next;
-    const reply = await new Promise<Reply>((ok) => {
-      waiting.set(id, ok);
+    const reply = await new Promise<Reply>((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error(`${method} timed out`)), COMMAND_MS);
+      waiting.set(id, {
+        ok: (r) => (clearTimeout(timer), ok(r)),
+        fail: (e) => (clearTimeout(timer), fail(e)),
+      });
       socket.send(JSON.stringify({ id, method, params }));
-    });
-    waiting.delete(id);
+    }).finally(() => waiting.delete(id));
     if (reply.error) throw new Error(`${method}: ${reply.error.message}`);
     return reply.result ?? {};
   };

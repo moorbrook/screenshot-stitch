@@ -4,7 +4,7 @@
 # ///
 """Judge one captured case (see capture.ts). Prints one JSON line.
 
-Usage: grade.py <case dir> <expect: stitch|refuse> <stitch exit code> [stitched.png]
+Usage: grade.py <case dir> <expect: stitch|refuse> <stitched|refused|error> [stitched.png]
 
 Fairness: shots sorted down the page, each consecutive pair (a shot inside
 another adds nothing) must share MIN_UNCOVERED page rows that no header,
@@ -16,12 +16,16 @@ fixed elements hidden (truth.png), the header once from the topmost shot and
 the footer once from the bottommost. Side columns (and a visible scrollbar)
 are masked: their drawing rule is undecided (kata 5w25).
 
+Columns outside the crop of the shot a row comes from take stitch's
+background fill and are not judged.
+
 Verdicts: pass; refused-ok (refused an unfair case); MISS (refused a fair
-case); WRONG (an image for a must-refuse case, a size mismatch, or more than
-MAX_DIFF_SHARE of the unmasked rows differing, or a run of MAX_RUN
-CSS rows differing)."""
+case); WRONG (an image for a must-refuse case, a size mismatch, more than
+MAX_DIFF_SHARE of the unmasked rows differing, or a run of MAX_RUN CSS rows
+differing); error (stitch failed for another reason than refusing to join)."""
 
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -34,16 +38,21 @@ MAX_RUN = 12  # CSS rows: a differing block this tall is wrong
 BARS = {"header", "footer", "modal"}
 HIDES = {"header", "footer", "modal", "banner"}
 
-case, expect, code = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+case, expect, outcome = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+code = {"stitched": 0, "refused": 1}.get(outcome)
 stitched = sys.argv[4] if len(sys.argv) > 4 else None
 manifests = sorted(case.glob("*manifest.json"))
-result: dict = {"case": case.name, "expect": expect, "exit": code}
+result: dict = {"case": case.name, "expect": expect, "outcome": outcome}
 
 
 def verdict(v: str, **extra) -> None:
     result.update(extra, verdict=v)
     print(json.dumps(result))
     sys.exit(0)
+
+
+if code is None:
+    verdict("error", why="stitch failed without refusing to join")
 
 
 if expect == "refuse":
@@ -54,12 +63,23 @@ s = m["scale"]
 shots = m["shots"]
 
 
+def clip(shot: dict, r: dict) -> tuple[int, int, int, int] | None:
+    """A fixed rectangle inside the shot's crop, in window CSS pixels, rounded
+    outward to whole pixels (edges can be fractional); None when it misses."""
+    top = max(math.floor(r["y"]), shot["top"])
+    bottom = min(math.ceil(r["y"] + r["h"]), shot["bottom"])
+    left = max(math.floor(r["x"]), shot["left"])
+    right = min(math.ceil(r["x"] + r["w"]), shot["right"])
+    return (top, bottom, left, right) if top < bottom and left < right else None
+
+
 def covered(shot: dict, kinds: set) -> list[tuple[int, int]]:
     """Page-row spans the shot's fixed elements of these kinds cover."""
     spans = []
     for r in shot["fixed"]:
-        if r["kind"] in kinds:
-            spans.append((shot["y"] + max(r["y"], shot["top"]), shot["y"] + min(r["y"] + r["h"], shot["bottom"])))
+        c = clip(shot, r) if r["kind"] in kinds else None
+        if c is not None:
+            spans.append((shot["y"] + c[0], shot["y"] + c[1]))
     return spans
 
 
@@ -119,26 +139,30 @@ mask[part.shape[0] :, :] = False
 def paste(shot: dict, kind: str) -> None:
     img = np.asarray(Image.open(case / shot["file"]).convert("RGB"), dtype=np.int16)
     for r in shot["fixed"]:
-        if r["kind"] != kind:
+        c = clip(shot, r) if r["kind"] == kind else None
+        if c is None:
             continue
-        ra = max(r["y"], shot["top"])
-        rb = min(r["y"] + r["h"], shot["bottom"])
-        ca = max(r["x"], shot["left"])
-        cb = min(r["x"] + r["w"], shot["right"])
-        if rb <= ra or cb <= ca:
-            continue
-        src = img[int((ra - shot["top"]) * s) : int((rb - shot["top"]) * s), int((ca - shot["left"]) * s) : int((cb - shot["left"]) * s)]
-        ty, tx = int((shot["y"] + ra - y0) * s), int((ca - x0) * s)
+        ra, rb, ca, cb = c
+        src = img[(ra - shot["top"]) * s : (rb - shot["top"]) * s, (ca - shot["left"]) * s : (cb - shot["left"]) * s]
+        ty, tx = (shot["y"] + ra - y0) * s, (ca - x0) * s
         expected[ty : ty + src.shape[0], tx : tx + src.shape[1]] = src
         mask[ty : ty + src.shape[0], tx : tx + src.shape[1]] = True
 
 
+# Each output row comes from one shot (the lowest-starting shot that holds
+# it, as later shots are drawn whole from where they start); columns outside
+# that shot's crop take stitch's background fill, which is not judged.
+for r in range(y0, y1):
+    owner = max((t for t in shots if rows(t)[0] <= r < rows(t)[1]), key=lambda t: rows(t)[0], default=None)
+    if owner is not None:
+        mask[(r - y0) * s : (r - y0 + 1) * s, : (owner["left"] - x0) * s] = False
+        mask[(r - y0) * s : (r - y0 + 1) * s, (owner["right"] - x0) * s :] = False
 paste(first, "header")
 paste(last, "footer")
 for t in shots:
     for r in t["fixed"]:
         if r["kind"] == "side":
-            mask[:, max(int((r["x"] - x0) * s), 0) : max(int((r["x"] + r["w"] - x0) * s), 0)] = False
+            mask[:, max((math.floor(r["x"]) - x0) * s, 0) : max((math.ceil(r["x"] + r["w"]) - x0) * s, 0)] = False
 
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
