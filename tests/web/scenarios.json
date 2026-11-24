@@ -1,0 +1,142 @@
+[
+  {
+    "name": "sticky-columns",
+    "pages": ["sticky-columns.html"],
+    "expect": "stitch",
+    "class": "fixed-side",
+    "note": "Shop results: two sticky side columns; the left one starts below a page header that scrolls away, the right one sticks from the top."
+  },
+  {
+    "name": "scrollspy-sidebar",
+    "pages": ["scrollspy-sidebar.html"],
+    "expect": "stitch",
+    "class": "fixed-side",
+    "note": "API reference: fixed left sidebar whose highlighted entry, and its own scroll, change with the page scroll."
+  },
+  {
+    "name": "docs-three-pane",
+    "pages": ["docs-three-pane.html"],
+    "expect": "stitch",
+    "class": "fixed-side",
+    "note": "Docs layout: sticky top bar, sticky left nav, sticky right on-this-page column with a moving highlight."
+  },
+  {
+    "name": "hero-header",
+    "pages": ["hero-header.html"],
+    "expect": "stitch",
+    "class": "header-scrolls-away",
+    "note": "Landing page: the first screen is a large gradient header that scrolls away; a compact fixed bar appears only after it has gone."
+  },
+  {
+    "name": "chat-transcript",
+    "pages": ["chat-transcript.html"],
+    "expect": "stitch",
+    "class": "fixed-header-footer",
+    "note": "Agent chat: fixed top bar, fixed composer with a translucent fade above it, and a jump-to-latest pill shown until the end."
+  },
+  {
+    "name": "cookie-corner",
+    "pages": ["cookie-corner.html"],
+    "expect": "stitch",
+    "class": "partial-width-fixed",
+    "note": "Blog post with a bottom-left consent card (dismissed after two screens) and a bottom-right help button: fixed regions that are not full-width rows."
+  },
+  {
+    "name": "terminal-pager",
+    "pages": ["terminal-pager.html"],
+    "expect": "stitch",
+    "class": "changing-footer",
+    "note": "Log in a terminal pager: fixed tab strip, a status line whose text follows the scroll, and runs of identical retry and keep-alive lines."
+  },
+  {
+    "name": "sticky-table",
+    "pages": ["sticky-table.html"],
+    "expect": "stitch",
+    "class": "sticky-after-scroll",
+    "note": "Admin table: fixed app bar, and a table header row that sticks below it only once the table reaches the top."
+  },
+  {
+    "name": "feed-lazy",
+    "pages": ["feed-lazy.html"],
+    "expect": "stitch",
+    "class": "content-change",
+    "note": "Social feed: photos are grey placeholders until wholly in view, a top bar that hides on scroll down and returns on a step up, and a new-posts pill."
+  },
+  {
+    "name": "review-diff",
+    "pages": ["review-diff.html"],
+    "expect": "stitch",
+    "class": "changing-sticky-header",
+    "note": "Code review: fixed PR bar plus per-file sticky headers that replace one another; diff lines repeat braces, returns and line numbers."
+  },
+  {
+    "name": "long-form",
+    "pages": ["long-form.html"],
+    "expect": "stitch",
+    "class": "blank-areas",
+    "note": "Long application form: identical empty input boxes, tall empty text areas and wide section spacing; fixed action bar at the bottom."
+  },
+  {
+    "name": "dark-dashboard",
+    "pages": ["dark-dashboard.html"],
+    "expect": "stitch",
+    "class": "fixed-side",
+    "note": "Dark-mode monitoring dashboard: fixed icon rail and top bar, charts, and a service table whose uptime-strip rows look alike."
+  },
+  {
+    "name": "order-history",
+    "pages": ["order-history.html"],
+    "expect": "stitch",
+    "class": "near-identical-sections",
+    "note": "Subscription order history: identical cards that differ only in date, order number and total, so a shift by whole cards matches most rows. No fixed elements."
+  },
+  {
+    "name": "progress-article",
+    "pages": ["progress-article.html"],
+    "expect": "stitch",
+    "class": "translucent-header",
+    "note": "News article under a translucent, blurring fixed header with a reading-progress bar; back-to-top button after the first screen."
+  },
+  {
+    "name": "test-run",
+    "pages": ["test-run.html"],
+    "expect": "stitch",
+    "class": "repeated-lines",
+    "note": "CI job log of a test run: numbered, near-identical pass lines under a fixed job bar."
+  },
+  {
+    "name": "refuse-test-reruns",
+    "pages": ["test-run.html", "test-run-b.html"],
+    "expect": "refuse",
+    "class": "must-refuse",
+    "note": "The same CI job run twice: line for line identical except durations (about one line in nine) and the timing summary."
+  },
+  {
+    "name": "refuse-docs-pages",
+    "pages": ["docs-three-pane.html", "docs-three-pane-b.html"],
+    "expect": "refuse",
+    "class": "must-refuse",
+    "note": "Two pages of one docs site: the same top bar, nav and footer, different articles."
+  },
+  {
+    "name": "refuse-chat-branches",
+    "pages": ["chat-transcript.html", "chat-transcript-b.html"],
+    "expect": "refuse",
+    "class": "must-refuse",
+    "note": "Two branches of one chat: same title and chrome, the first four messages identical, then different replies."
+  },
+  {
+    "name": "refuse-dashboard-refresh",
+    "pages": ["dark-dashboard.html", "dark-dashboard-b.html"],
+    "expect": "refuse",
+    "class": "must-refuse",
+    "note": "The same dashboard a few minutes apart: same layout and labels, some numbers and the ends of the series changed."
+  },
+  {
+    "name": "modal-midway",
+    "pages": ["modal-midway.html"],
+    "expect": "refuse",
+    "class": "must-refuse",
+    "note": "Recipe page where a newsletter modal opens mid-scroll and dims every later shot; the dimmed shots cannot join the earlier ones."
+  }
+]
