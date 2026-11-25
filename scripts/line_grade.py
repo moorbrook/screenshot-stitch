@@ -143,6 +143,28 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
             continue
         found[i] = [(y, l) for y in sorted(candidates, key=lambda y: abs(y - t))]
 
+    # A right-aligned "3" also matches the suffix of "13". A wider matching
+    # line explains that ink, including when the wider line itself is doubled.
+    extents = defaultdict(set)
+    for i, matches in found.items():
+        l, t, r, b = lines[i]["expectedBox"]
+        for y, _ in matches:
+            extents[y].add((l, r, b - t))
+    for i, matches in found.items():
+        l, t, r, b = lines[i]["expectedBox"]
+        found[i] = [
+            (y, l)
+            for y, _ in matches
+            if not any(
+                left <= l
+                and r <= right
+                and right - left > r - l
+                and row + height + 1 >= y + b - t
+                for row in range(y - 1, y + 2)
+                for left, right, height in extents.get(row, ())
+            )
+        ]
+
     # Repeated labels can have different candidate sets because the crops
     # expose different columns. Assign each occurrence once across sets.
     # Outward rounding of fractional DOM bounds can include one extra row
