@@ -98,9 +98,9 @@ class LinePlants(unittest.TestCase):
             [("Bravo", "out_of_order"), ("Charlie", "out_of_order")],
         )
 
-    def test_mixed(self):
+    def splice(self, clean_halves):
         # Each shot obscures a different part of Bravo. A stitch cuts between
-        # them to reconstruct truth exactly, but neither shot supplies the line.
+        # them to use either both clean halves or both obscured halves.
         for i, y in [(0, 24), (1, 14)]:
             path = self.case / f"shot-{i}.png"
             with Image.open(path) as img:
@@ -111,16 +111,36 @@ class LinePlants(unittest.TestCase):
             Image.open(self.case / "shot-0.png") as upper,
             Image.open(self.case / "shot-1.png") as lower,
         ):
-            spliced.paste(lower.crop((12, 4, 60, 10)), (12, 24))
-            spliced.paste(upper.crop((12, 30, 60, 38)), (12, 30))
-        grade = self.grade(spliced)
-        self.assertEqual(grade["verdict"], "pass")
-        self.assertEqual(
-            [(d["text"], d["status"]) for d in grade["line_grade"]["defects"]],
-            [("Bravo", "mixed")],
-        )
-        self.truth.crop((0, 20, 160, 100)).save(self.case / "shot-1.png")
-        self.assertEqual(self.grade(self.truth)["line_grade"]["verdict"], "pass")
+            top, bottom = (lower, upper) if clean_halves else (upper, lower)
+            top_y, bottom_y = (4, 30) if clean_halves else (24, 10)
+            spliced.paste(top.crop((12, top_y, 60, top_y + 6)), (12, 24))
+            spliced.paste(bottom.crop((12, bottom_y, 60, bottom_y + 8)), (12, 30))
+        return spliced
+
+    def test_clean_seam(self):
+        spliced = self.splice(clean_halves=True)
+        self.assertEqual(spliced.tobytes(), self.truth.tobytes())
+        self.assertEqual(self.grade(spliced)["line_grade"]["verdict"], "pass")
+
+    def test_mixed(self):
+        self.check_plant(self.splice(clean_halves=False), [("Bravo", "mixed")])
+
+    def test_single_shot_obscures_line(self):
+        self.splice(clean_halves=False)
+        with Image.open(self.case / "shot-0.png") as upper:
+            damaged = self.truth.copy()
+            damaged.paste(upper.crop((12, 24, 60, 38)), (12, 24))
+        self.check_plant(damaged, [("Bravo", "missing")])
+
+    def test_matching_pixels_outside_a_line(self):
+        # A matching mark already in the reference is not an extra occurrence.
+        self.truth.paste(self.truth.crop((12, 24, 60, 38)), (12, 84))
+        self.truth.save(self.case / "truth.png")
+        self.assertEqual(self.grade(self.truth)["line_grade"]["defects"], [])
+        changed = self.truth.copy()
+        changed.paste(self.truth.crop((12, 24, 60, 38)), (12, 47))
+        grade = self.grade(changed)["line_grade"]
+        self.assertIn(("Bravo", "doubled"), [(d["text"], d["status"]) for d in grade["defects"]])
 
     def label_pair(self, prefix):
         # A longer label contains exactly the same pixels at the same x.
@@ -147,6 +167,27 @@ class LinePlants(unittest.TestCase):
         self.check_plant(self.rearrange([0, 1, 2, 2, 3, 4]), [("XBravo", "doubled")])
         self.assertEqual(self.grade(self.truth)["line_grade"]["defects"], [])
         self.check_plant(self.rearrange([0, 2, 3, 4]), [("Bravo", "missing")])
+
+    def test_missing_occurrence_of_repeated_line(self):
+        self.label_pair(" ")
+        for index in (1, 2):
+            with self.subTest(index=index):
+                damaged = self.truth.copy()
+                y = index * 20 + 4
+                damaged.paste("white", (2, y, 60, y + 14))
+                defects = self.grade(damaged)["line_grade"]["defects"]
+                self.assertEqual([(d["line"], d["status"]) for d in defects], [(index, "missing")])
+
+    def test_overlapping_expected_boxes(self):
+        path = self.case / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["lines"].insert(2, {
+            "text": "ravo", "fixed": None,
+            "pageBox": [19, 24, 60, 38], "expectedBox": [19, 24, 60, 38],
+        })
+        path.write_text(json.dumps(manifest))
+        grade = self.grade(self.truth)["line_grade"]
+        self.assertEqual((grade["defects"], grade["counts"]["present"]), ([], 5))
 
     def test_text_missing(self):
         self.check_plant(
