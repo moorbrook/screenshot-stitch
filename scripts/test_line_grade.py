@@ -144,6 +144,7 @@ class LinePlants(unittest.TestCase):
 
     def test_suffix_is_not_a_second_line(self):
         self.label_pair("X")
+        self.check_plant(self.rearrange([0, 1, 2, 2, 3, 4]), [("XBravo", "doubled")])
         self.assertEqual(self.grade(self.truth)["line_grade"]["defects"], [])
         self.check_plant(self.rearrange([0, 2, 3, 4]), [("Bravo", "missing")])
 

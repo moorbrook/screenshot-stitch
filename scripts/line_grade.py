@@ -149,9 +149,10 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
     # the wider box first and allow for the one-row fractional rounding.
     by_row = defaultdict(list)
     canonical = {}
-    for i in sorted(
+    widest_first = sorted(
         found, key=lambda i: lines[i]["expectedBox"][0] - lines[i]["expectedBox"][2]
-    ):
+    )
+    for i in widest_first:
         l, t, r, b = lines[i]["expectedBox"]
         for match in found[i]:
             y, _ = match
@@ -169,13 +170,7 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
                 by_row[y].append((l, r, b - t, pos))
             canonical[i, match] = pos
     owner, selected = {}, {}
-    for i in sorted(
-        found,
-        key=lambda i: (
-            len(found[i]),
-            lines[i]["expectedBox"][0] - lines[i]["expectedBox"][2],
-        ),
-    ):
+    for i in sorted(widest_first, key=lambda i: len(found[i])):
         # Find an augmenting path, preferring the closest unused occurrence.
         queue = deque([i])
         prior = {i: None}
@@ -227,8 +222,8 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
                 break
         else:
             defects[i] = "mixed"
-    for i, candidates in found.items():
-        for match in candidates:
+    for i in widest_first:
+        for match in found[i]:
             pos = canonical[i, match]
             if pos not in owner:
                 defects[i] = "doubled"
