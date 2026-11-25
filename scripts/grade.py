@@ -4,7 +4,7 @@
 # ///
 """Judge one captured case (see capture.ts). Prints one JSON line.
 
-Usage: grade.py <case dir> <expect: stitch|refuse> <stitched|refused|error> [stitched.png]
+Usage: grade.py <case dir> <expect: stitch|refuse> <stitched|refused|error> [stitched.png] [--text file]
 
 Fairness: shots sorted down the page, each consecutive pair (a shot inside
 another adds nothing) must share MIN_UNCOVERED page rows that no header,
@@ -27,9 +27,12 @@ MIN_INFORMATIVE rows, since fairness only approximates stitch's rules); WRONG (a
 MAX_DIFF_SHARE of the unmasked rows differing, or a run of MAX_RUN CSS rows
 differing); error (stitch failed for another reason than refusing to join)."""
 
+import argparse
 import json
 import math
 import sys
+
+from line_grade import image_grade, text_grade
 from pathlib import Path
 
 import numpy as np
@@ -42,9 +45,15 @@ MAX_RUN = 12  # CSS rows: a differing block this tall is wrong
 BARS = {"header", "footer", "modal"}
 HIDES = {"header", "footer", "modal", "banner"}
 
-case, expect, outcome = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+cli = argparse.ArgumentParser()
+cli.add_argument("case", type=Path)
+cli.add_argument("expect")
+cli.add_argument("outcome")
+cli.add_argument("stitched", nargs="?")
+cli.add_argument("--text", type=Path)
+args = cli.parse_args()
+case, expect, outcome, stitched = args.case, args.expect, args.outcome, args.stitched
 code = {"stitched": 0, "refused": 1}.get(outcome)
-stitched = sys.argv[4] if len(sys.argv) > 4 else None
 manifests = sorted(case.glob("*manifest.json"))
 result: dict = {"case": case.name, "expect": expect, "outcome": outcome}
 
@@ -55,6 +64,15 @@ def verdict(v: str, **extra) -> None:
     sys.exit(0)
 
 
+m = json.loads(manifests[0].read_text())
+lines = [line for line in m.get("lines", []) if line["expectedBox"]]
+result["line_grade"] = {"verdict": "unavailable" if "lines" not in m else
+                        "not_applicable" if expect == "refuse" else "no_image"}
+if args.text:
+    if expect == "refuse" or "lines" not in m:
+        cli.error("--text requires one expected page with DOM line truth")
+    result["text_grade"] = text_grade(lines, args.text.read_text(encoding="utf8"))
+
 if code is None:
     verdict("error", why="stitch failed without refusing to join")
 
@@ -62,7 +80,6 @@ if code is None:
 if expect == "refuse":
     verdict("pass" if code != 0 else "WRONG", why=None if code != 0 else "stitched a must-refuse case")
 
-m = json.loads(manifests[0].read_text())
 s = m["scale"]
 shots = m["shots"]
 
@@ -270,6 +287,8 @@ for t in shots:
 
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
+if "lines" in m:
+    result["line_grade"] = image_grade(lines, m["blocks"], expected, mask.copy(), out, case, shots, (x0, y0), s)
 if out.shape[:2] != (H, W):
     verdict("WRONG", why="size")
 bad = (np.abs(out - expected).max(axis=2) > 8) & mask

@@ -1,6 +1,6 @@
 // Grades one case folder from capture.ts without a browser: stitches the
 // shuffled shots its manifests list and judges the result with grade.py.
-// Usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary]
+// Usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary] [--text file]
 // A folder holding two pages' captures (two *manifest.json) is a must-refuse
 // case: its shots are mixed. Prints grade.py's JSON line. With KEEP=<file>,
 // the stitched image is copied there (never over an existing file).
@@ -8,8 +8,12 @@ import { constants, copyFileSync, existsSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const [dirArg, expectArg, bin] = process.argv.slice(2);
-if (dirArg === undefined) throw new Error("usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary]");
+const argv = process.argv.slice(2);
+const flag = argv.indexOf("--text");
+const textFile = flag < 0 ? undefined : argv.splice(flag, 2)[1];
+if (flag >= 0 && !textFile) throw new Error("--text needs a file");
+const [dirArg, expectArg, bin] = argv;
+if (dirArg === undefined) throw new Error("usage: bun scripts/grade.ts <case dir> [stitch|refuse] [stitch binary] [--text file]");
 const dir = resolve(dirArg);
 const manifests = readdirSync(dir).filter((f) => f.endsWith("manifest.json")).sort();
 if (manifests.length === 0) throw new Error(`${dir} has no manifest`);
@@ -53,6 +57,7 @@ const refusal = new RegExp(`^Error: cannot join ${linkPattern} and ${linkPattern
 const outcome = run.exitCode === 0 ? "stitched" : refusal.test(stderr) ? "refused" : "error";
 const args = [join(import.meta.dir, "grade.py"), dir, expect, outcome];
 if (outcome === "stitched") args.push(out);
+if (textFile !== undefined) args.push("--text", textFile);
 const g = Bun.spawnSync(["uv", "run", "--quiet", ...args], { stderr: "pipe" });
 if (g.exitCode !== 0) throw new Error(g.stderr.toString());
 const parsed: unknown = JSON.parse(g.stdout.toString());

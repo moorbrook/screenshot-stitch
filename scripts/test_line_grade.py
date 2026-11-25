@@ -1,0 +1,132 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["numpy", "pillow"]
+# ///
+"""Exercise the referee CLI with displaced line bands and two source shots."""
+
+import json
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image, ImageDraw
+
+
+class LinePlants(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.case = Path(self.temp.name)
+        self.truth = Image.new("RGB", (160, 100), "white")
+        draw = ImageDraw.Draw(self.truth)
+        self.words = ["Alpha", "Bravo", "Charlie", "Delta"]
+        lines = []
+        for i, word in enumerate(self.words):
+            y = i * 20 + 4
+            draw.text((12, y), word, fill="black")
+            box = [12, y, 60, y + 14]
+            lines.append(
+                {
+                    "text": word,
+                    "fixed": "header" if i == 0 else None,
+                    "pageBox": box,
+                    "expectedBox": box,
+                }
+            )
+        self.truth.save(self.case / "truth.png")
+        shots = []
+        for i, y in enumerate([0, 20]):
+            name = f"shot-{i}.png"
+            self.truth.crop((0, y, 160, y + 80)).save(self.case / name)
+            shots.append(
+                {
+                    "file": name,
+                    "y": y,
+                    "top": 0,
+                    "bottom": 80,
+                    "left": 0,
+                    "right": 160,
+                    "fixed": [{"kind": "header", "x": 0, "y": 0, "w": 160, "h": 20}]
+                    if i == 0
+                    else [],
+                }
+            )
+        manifest = {"scale": 1, "shots": shots, "lines": lines, "blocks": []}
+        (self.case / "manifest.json").write_text(json.dumps(manifest))
+
+    def grade(self, image, words=None):
+        image.save(self.case / "stitched.png")
+        args = [
+            sys.executable,
+            str(Path(__file__).with_name("grade.py")),
+            str(self.case),
+            "stitch",
+            "stitched",
+            str(self.case / "stitched.png"),
+        ]
+        if words is not None:
+            text = self.case / "merged.txt"
+            text.write_text("\n".join(words))
+            args += ["--text", str(text)]
+        return json.loads(subprocess.check_output(args))
+
+    def check_plant(self, image, defects, *, words=None):
+        field = "line_grade" if words is None else "text_grade"
+        actual = self.grade(image, words)[field]
+        self.assertEqual(actual["verdict"], "WRONG")
+        self.assertEqual([(d["text"], d["status"]) for d in actual["defects"]], defects)
+        clean = self.grade(self.truth, self.words)[field]
+        self.assertEqual((clean["verdict"], clean["counts"]["present"]), ("pass", 4))
+
+    def rearrange(self, order):
+        img = Image.new("RGB", (160, 20 * len(order)))
+        for i, j in enumerate(order):
+            img.paste(self.truth.crop((0, 20 * j, 160, 20 * j + 20)), (0, 20 * i))
+        return img
+
+    def test_missing(self):
+        self.check_plant(self.rearrange([0, 2, 3, 4]), [("Bravo", "missing")])
+
+    def test_doubled_header(self):
+        self.check_plant(self.rearrange([0, 0, 1, 2, 3, 4]), [("Alpha", "doubled")])
+
+    def test_out_of_order(self):
+        self.check_plant(
+            self.rearrange([0, 2, 1, 3, 4]),
+            [("Bravo", "out_of_order"), ("Charlie", "out_of_order")],
+        )
+
+    def test_mixed(self):
+        # Each shot obscures a different part of Bravo. A stitch cuts between
+        # them to reconstruct truth exactly, but neither shot supplies the line.
+        for i, y in [(0, 24), (1, 14)]:
+            path = self.case / f"shot-{i}.png"
+            with Image.open(path) as img:
+                ImageDraw.Draw(img).rectangle((12, y, 59, y + 2), fill="red")
+                img.save(path)
+        spliced = self.truth.copy()
+        with (
+            Image.open(self.case / "shot-0.png") as upper,
+            Image.open(self.case / "shot-1.png") as lower,
+        ):
+            spliced.paste(lower.crop((12, 4, 60, 10)), (12, 24))
+            spliced.paste(upper.crop((12, 30, 60, 38)), (12, 30))
+        grade = self.grade(spliced)
+        self.assertEqual(grade["verdict"], "pass")
+        self.assertEqual(
+            [(d["text"], d["status"]) for d in grade["line_grade"]["defects"]],
+            [("Bravo", "mixed")],
+        )
+        self.truth.crop((0, 20, 160, 100)).save(self.case / "shot-1.png")
+        self.assertEqual(self.grade(self.truth)["line_grade"]["verdict"], "pass")
+
+    def test_text_missing(self):
+        self.check_plant(
+            self.truth, [("Bravo", "missing")], words=["Alpha", "Charlie", "Delta"]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

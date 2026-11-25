@@ -13,6 +13,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { renderedItems } from "./dom-lines.ts";
 import { launch } from "./cdp.ts";
 
 const [target, seedArg, outArg, prefix = "", stepSeedArg] = process.argv.slice(2);
@@ -84,6 +85,13 @@ const fixedNow = async (): Promise<Rect[]> => {
   return rects;
 };
 
+const readItems = async (fixed: boolean) => {
+  const value = await b.evaluate(`(${renderedItems})(${fixed})`);
+  if (!value || typeof value !== "object" || !("lines" in value) || !Array.isArray(value.lines)
+      || !("blocks" in value) || !Array.isArray(value.blocks)) throw new Error("DOM line collection failed");
+  return value as ReturnType<typeof renderedItems>;
+};
+const fixedItems: ReturnType<typeof renderedItems>[] = [];
 const shots: Shot[] = [];
 let y = 0;
 for (let guard = 0; guard < 200; guard++) {
@@ -99,6 +107,7 @@ for (let guard = 0; guard < 200; guard++) {
   const file = `${prefix}shot-${String(shots.length).padStart(2, "0")}.png`;
   await b.capture({ clip: { x: left, y: at + top, width: right - left, height: bottom - top, scale: 1 } }, join(out, file));
   shots.push({ file, y: at, top, bottom, left, right, fixed: await fixedNow() });
+  fixedItems.push(await readItems(true));
   if (at + viewH >= total) break;
   // A person scrolls by what moves: the window less the header and footer
   // bars on screen now.
@@ -129,9 +138,42 @@ await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
 await b.settle();
 const total = await b.number("document.scrollingElement.scrollHeight");
 await b.capture({ captureBeyondViewport: true, clip: { x: 0, y: 0, width: viewW, height: total, scale: 1 } }, join(out, `${prefix}truth.png`));
+const body = await readItems(false);
+const first = shots.reduce((a, b) => b.y + b.top < a.y + a.top ? b : a);
+const last = shots.reduce((a, b) => b.y + b.bottom > a.y + a.bottom ? b : a);
+const firstRow = first.y + first.top, lastRow = last.y + last.bottom;
+const bars = [{ shot: first, kind: "header" }, { shot: last, kind: "footer" }];
+const x0 = Math.min(...shots.map(t => t.left)), x1 = Math.max(...shots.map(t => t.right));
+type Item = ReturnType<typeof renderedItems>["lines"][number] | ReturnType<typeof renderedItems>["blocks"][number];
+function locate<T extends Item>(item: T, source?: Shot) {
+  const { box, ...fields } = item;
+  const pageBox = [Math.floor(box.left * scale), Math.floor(box.top * scale),
+    Math.ceil(box.right * scale), Math.ceil(box.bottom * scale)];
+  const shot = item.fixed === "header" ? first : item.fixed === "footer" ? last : undefined;
+  const rect = [Math.max(pageBox[0], (shot?.left ?? x0) * scale),
+    Math.max(pageBox[1], (shot ? shot.y + shot.top : firstRow) * scale),
+    Math.min(pageBox[2], (shot?.right ?? x1) * scale),
+    Math.min(pageBox[3], (shot ? shot.y + shot.bottom : lastRow) * scale)];
+  const covered = !item.fixed && bars.some(({ shot: t, kind }) =>
+    t.fixed.some(r => r.kind === kind && r.x * scale <= rect[0] &&
+      (t.y + r.y) * scale <= rect[1] && (r.x + r.w) * scale >= rect[2] &&
+      (t.y + r.y + r.h) * scale >= rect[3]));
+  const expectedBox = !covered && (!item.fixed || (shot && shot === source)) && rect[2] > rect[0] && rect[3] > rect[1]
+    ? rect.map((v, i) => v - (i % 2 ? firstRow : x0) * scale) : null;
+  return { ...fields, pageBox, expectedBox, ...(source && { shot: source.file }) };
+}
+function ordered(key: "lines" | "blocks") {
+  const items = body[key].map(item => locate(item));
+  for (const [i, snapshot] of fixedItems.entries()) {
+    const source = shots[i];
+    for (const item of snapshot[key]) items.push(locate(item, source));
+  }
+  return items.sort((a, b) => a.pageBox[1] - b.pageBox[1] || a.pageBox[0] - b.pageBox[0]);
+}
+const lines = ordered("lines"), blocks = ordered("blocks");
 writeFileSync(
   join(out, `${prefix}manifest.json`),
-  JSON.stringify({ page: target, url, seed, window: [width, height], scale, scrollbars, viewW, viewH, winW, total, shots }, null, 1),
+  JSON.stringify({ page: target, url, seed, window: [width, height], scale, scrollbars, viewW, viewH, winW, total, shots, lines, blocks }, null, 1),
 );
 b.close();
 process.exit(0);

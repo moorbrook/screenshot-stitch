@@ -169,12 +169,21 @@ Test fixtures are synthetic images built in the tests, plus the reference pair. 
 
 ### Browser captures
 
-`scripts/capture.ts` captures a page in headless Chrome (Chromium on Linux) the way a person would: from a seed it picks the window size, 1x or 2x pixels, scrollbars, uneven scroll steps, a hover position and a region crop per shot. It also captures the page with its fixed elements hidden, as the truth. Pages mark each element fixed to the window with `data-fixed="header|footer|side|banner|modal"` and take `?seed=`.
+`scripts/capture.ts` captures a page in headless Chrome (Chromium on Linux) the way a person would: from a seed it picks the window size, 1x or 2x pixels, scrollbars, uneven scroll steps, a hover position and a region crop per shot. It records a full-page pixel reference with fixed elements hidden. The manifest records text from DOM Range rectangles after wrapping, and image, canvas and graphical SVG blocks separately. Inline fragments in one block share a line. Columns and controls with their own layout boxes keep separate lines. Pages mark each element fixed to the window with `data-fixed="header|footer|side|banner|modal"` and take `?seed=`.
 
 ```sh
 cargo build --release --locked
 bun scripts/capture.ts tests/web/article.html 5 /tmp/case-5
 bun scripts/grade.ts /tmp/case-5
+bun scripts/grade.ts /tmp/case-5 --text merged.txt
 ```
 
-`grade.ts` stitches the shuffled shots and prints one JSON line. The verdict is `pass`, `refused-ok` (refused, and the shots really leave a gap or hide part of the page), `MISS` (refused, though the shots cover the page with enough shared rows; marked `borderline` when the evidence is thin, so check those by hand) or `WRONG` (an image that differs from the page with its header and footer drawn once, or any image for shots from two different pages). A folder holding two pages' captures (written with a prefix argument to `capture.ts`, and a different step seed for the second page so its shots fall elsewhere) is graded as must-refuse. A case is fair when consecutive shots share at least 30 rows that no header or footer covers, 6 of them informative by `stitch`'s rule.
+`grade.ts` stitches the shuffled shots and prints one JSON line. The pixel field `verdict` is `pass`, `refused-ok` (refused, and the shots really leave a gap or hide part of the page), `MISS` (refused, though the shots cover the page with enough shared rows; marked `borderline` when the evidence is thin, so check those by hand) or `WRONG` (an image that differs from the page with its header and footer drawn once, or any image for shots from two different pages).
+
+Each manifest line has `text`, a `fixed` kind (null for scrolling content), and two device-pixel boxes written as `[left, top, right, bottom]` with exclusive right and bottom edges. `pageBox` locates the line in the page. `expectedBox` locates its visible rectangle in the union of the shot crops. A null box excludes a line from the expected sequence. Fixed observations name their source `shot`. Only the first header and last footer contribute fixed lines. Expected lines are ordered by page top, then left.
+
+`line_grade` counts expected lines as `present`, `missing`, `doubled`, `out_of_order` or `mixed`. Each defect names its zero-based expected line and text. The grader searches vertically at the recorded columns, compares visible pixels, and checks whether one source shot could have supplied the whole line. Pixel-identical splices are observable only when every single-shot explanation fails. It tolerates RGB differences of up to 8 per channel and up to 0.5% differing judged pixels per line-box row. Non-text blocks and the pixel referee's masked margins are excluded. A line with no visible ink in the judged area is listed under `unjudged`. The line verdict is `no_image` for an expected stitch without output, `not_applicable` for a must-refuse case, and `unavailable` for a capture without line metadata.
+
+With `--text`, `text_grade` compares a UTF-8 file containing one rendered line per physical line against the same expected sequence. It trims and collapses whitespace, skips empty lines, preserves case and punctuation, and matches repeated text in occurrence order. Unrecognized extra lines are listed under `unexpected`. Run `uv run scripts/test_line_grade.py` to exercise the line defects.
+
+A folder holding two pages' captures (written with a prefix argument to `capture.ts`, and a different step seed for the second page so its shots fall elsewhere) is graded as must-refuse. A case is fair when consecutive shots share at least 30 rows that no header or footer covers, 6 of them informative by `stitch`'s rule.
