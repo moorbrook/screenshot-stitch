@@ -122,21 +122,29 @@ class LinePlants(unittest.TestCase):
         self.truth.crop((0, 20, 160, 100)).save(self.case / "shot-1.png")
         self.assertEqual(self.grade(self.truth)["line_grade"]["verdict"], "pass")
 
-    def test_suffix_is_not_a_second_line(self):
+    def label_pair(self, prefix):
         # A longer label contains exactly the same pixels at the same x.
         self.truth.paste(self.truth.crop((12, 24, 60, 38)), (12, 44))
-        ImageDraw.Draw(self.truth).text((2, 44), "X", fill="black")
+        ImageDraw.Draw(self.truth).text((2, 44), prefix, fill="black")
         self.truth.save(self.case / "truth.png")
         manifest = json.loads((self.case / "manifest.json").read_text())
         longer = manifest["lines"][2]
         longer.update(
-            text="XBravo", pageBox=[2, 44, 60, 58], expectedBox=[2, 44, 60, 58]
+            text=prefix + "Bravo", pageBox=[2, 44, 60, 58], expectedBox=[2, 44, 60, 58]
         )
         (self.case / "manifest.json").write_text(json.dumps(manifest))
         for i, y in enumerate([0, 20]):
             self.truth.crop((0, y, 160, y + 80)).save(self.case / f"shot-{i}.png")
-        clean = self.grade(self.truth)["line_grade"]
-        self.assertEqual(clean["defects"], [])
+
+    def test_matching_labels_with_different_padding(self):
+        self.label_pair(" ")
+        self.assertEqual(self.grade(self.truth)["line_grade"]["defects"], [])
+        grade = self.grade(self.rearrange([0, 1, 2, 2, 3, 4]))["line_grade"]
+        self.assertEqual(grade["counts"]["doubled"], 1)
+
+    def test_suffix_is_not_a_second_line(self):
+        self.label_pair("X")
+        self.assertEqual(self.grade(self.truth)["line_grade"]["defects"], [])
         self.check_plant(self.rearrange([0, 2, 3, 4]), [("Bravo", "missing")])
 
     def test_text_missing(self):

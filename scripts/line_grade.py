@@ -143,52 +143,50 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
             continue
         found[i] = [(y, l) for y in sorted(candidates, key=lambda y: abs(y - t))]
 
-    # A right-aligned "3" also matches the suffix of "13". A wider matching
-    # line explains that ink, including when the wider line itself is doubled.
-    extents = defaultdict(set)
-    for i, matches in found.items():
-        l, t, r, b = lines[i]["expectedBox"]
-        for y, _ in matches:
-            extents[y].add((l, r, b - t))
-    for i, matches in found.items():
-        l, t, r, b = lines[i]["expectedBox"]
-        found[i] = [
-            (y, l)
-            for y, _ in matches
-            if not any(
-                left <= l
-                and r <= right
-                and right - left > r - l
-                and row + height + 1 >= y + b - t
-                for row in range(y - 1, y + 2)
-                for left, right, height in extents.get(row, ())
-            )
-        ]
-
-    # Repeated labels can have different candidate sets because the crops
-    # expose different columns. Assign each occurrence once across sets.
-    # Outward rounding of fractional DOM bounds can include one extra row
-    # above the same ink. Those two origins denote one occurrence.
+    # A short right-aligned label can match the suffix of a longer one.
+    # Cropping and leading spaces also give the same glyphs different boxes.
+    # Nested matches at one location describe one observed occurrence. Keep
+    # the wider box first and allow for the one-row fractional rounding.
+    by_row = defaultdict(list)
     canonical = {}
-    for y, l in sorted(
-        {p for candidates in found.values() for p in candidates},
-        key=lambda p: (p[1], p[0]),
+    for i in sorted(
+        found, key=lambda i: lines[i]["expectedBox"][0] - lines[i]["expectedBox"][2]
     ):
-        previous = canonical.get((y - 1, l))
-        canonical[y, l] = previous if previous == (y - 1, l) else (y, l)
+        l, t, r, b = lines[i]["expectedBox"]
+        for match in found[i]:
+            y, _ = match
+            pos = next(
+                (
+                    pos
+                    for row in (y, y - 1, y + 1)
+                    for left, right, height, pos in by_row[row]
+                    if left <= l and r <= right and abs(height - (b - t)) <= 1
+                ),
+                None,
+            )
+            if pos is None:
+                pos = match
+                by_row[y].append((l, r, b - t, pos))
+            canonical[i, match] = pos
     owner, selected = {}, {}
-    for i in sorted(found, key=lambda i: len(found[i])):
+    for i in sorted(
+        found,
+        key=lambda i: (
+            len(found[i]),
+            lines[i]["expectedBox"][0] - lines[i]["expectedBox"][2],
+        ),
+    ):
         # Find an augmenting path, preferring the closest unused occurrence.
         queue = deque([i])
         prior = {i: None}
         while queue:
             current = queue.popleft()
             for match in found[current]:
-                pos = canonical[match]
+                pos = canonical[current, match]
                 other = owner.get(pos)
                 if other is None:
                     while True:
-                        owner[canonical[match]] = current
+                        owner[canonical[current, match]] = current
                         selected[current] = match
                         if prior[current] is None:
                             break
@@ -200,9 +198,9 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
                     queue.append(other)
         if i not in selected:
             defects[i] = "missing"
-    for i, (y, l) in selected.items():
+    for i, (y, _) in selected.items():
         line = lines[i]
-        _, t, r, b = line["expectedBox"]
+        l, t, r, b = line["expectedBox"]
         positions[i] = (line["pageBox"][1] + y - t, line["pageBox"][0])
         shown = mask[t:b, l:r]
         yy, xx = np.nonzero(shown)
@@ -231,7 +229,7 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
             defects[i] = "mixed"
     for i, candidates in found.items():
         for match in candidates:
-            pos = canonical[match]
+            pos = canonical[i, match]
             if pos not in owner:
                 defects[i] = "doubled"
                 owner[pos] = i
