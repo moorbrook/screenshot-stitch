@@ -6,6 +6,9 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image
 
+CHANNEL_TOLERANCE = 8
+ROW_TOLERANCE = 0.005
+
 
 def report(lines, positions, defects, extra=(), excluded=()):
     # Each participant in an inversion is out of order. Equal heights may be
@@ -70,13 +73,13 @@ def agrees(actual, target, mask):
     return (
         actual.shape == target.shape
         and not (
-            ((np.abs(actual - target).max(axis=2) > 8) & mask).sum(axis=1)
-            > 0.005 * mask.sum(axis=1)
+            ((np.abs(actual - target).max(axis=2) > CHANNEL_TOLERANCE) & mask).sum(axis=1)
+            > ROW_TOLERANCE * mask.sum(axis=1)
         ).any()
     )
 
 
-def locate(out, target, mask, left):
+def locate(out, target, mask, left, ys):
     """Search vertical offsets at the recorded columns. A candidate must
     agree across every judged row. Probe more pixels per row than the
     tolerance permits to differ, so a tolerated edit cannot hide a match."""
@@ -84,7 +87,9 @@ def locate(out, target, mask, left):
     n = out.shape[0] - h + 1
     if n <= 0 or left + w > out.shape[1]:
         return []
-    ys = np.arange(n)
+    ys = ys[ys < n]
+    if len(ys) == 0:
+        return []
     # Rows with the greatest colour variation eliminate blank bands first.
     contrast = np.ptp(target, axis=1).max(axis=1)
     for y in np.argsort(contrast)[::-1]:
@@ -94,13 +99,13 @@ def locate(out, target, mask, left):
         colors = target[y, xs]
         background = np.median(colors, axis=0)
         strength = np.abs(colors - background).max(axis=1)
-        budget = int(0.005 * len(xs))
+        budget = int(ROW_TOLERANCE * len(xs))
         if len(xs) <= budget:
             continue
         probes = xs[np.argsort(strength)[-(budget + 4) :]]
         hits = np.zeros(len(ys), dtype=np.int32)
         for x in probes:
-            hits += np.abs(out[ys + y, left + x] - target[y, x]).max(axis=1) > 8
+            hits += np.abs(out[ys + y, left + x] - target[y, x]).max(axis=1) > CHANNEL_TOLERANCE
         ys = ys[hits <= budget]
         if len(ys) < 16:
             break
@@ -122,6 +127,46 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
         if block["expectedBox"]:
             l, t, r, b = block["expectedBox"]
             mask[t:b, l:r] = False
+    # An extra occurrence must introduce pixels somewhere in its band. Restrict
+    # the vertical search to bands touching such rows (and any added rows).
+    h, w = min(len(out), len(expected)), min(out.shape[1], expected.shape[1])
+    changed = np.ones(len(out), dtype=bool)
+    for start in range(0, h, 256):
+        rows = slice(start, min(h, start + 256))
+        delta = np.abs(out[rows, :w] - expected[rows, :w]).max(axis=2)
+        changed[rows] = ((delta > CHANNEL_TOLERANCE) & mask[rows, :w]).any(axis=1)
+    prefix = np.insert(np.cumsum(changed), 0, 0)
+
+    @lru_cache(maxsize=64)
+    def changed_starts(height):
+        return np.flatnonzero(prefix[height:] != prefix[:-height])
+
+    def mixed(box, section, shown):
+        # Each source explains only the pixels inside its own crop. A mix
+        # needs their combined coverage and must have no single-shot match.
+        if section.shape[:2] != shown.shape:
+            return False
+        l, t, r, b = box
+        supplied = np.zeros_like(shown)
+        budget = ROW_TOLERANCE * shown.sum(axis=1)
+        for shot in shots:
+            sx = l + (x0 - shot["left"]) * scale
+            sy = t + (y0 - shot["y"] - shot["top"]) * scale
+            xa, ya = max(0, -sx), max(0, -sy)
+            xb = min(r - l, (shot["right"] - shot["left"]) * scale - sx)
+            yb = min(b - t, (shot["bottom"] - shot["top"]) * scale - sy)
+            if xa >= xb or ya >= yb:
+                continue
+            source = pixels(shot["file"])[sy + ya : sy + yb, sx + xa : sx + xb]
+            matches = np.zeros_like(shown)
+            matches[ya:yb, xa:xb] = (
+                np.abs(section[ya:yb, xa:xb] - source).max(axis=2) <= CHANNEL_TOLERANCE
+            )
+            if ((shown & ~matches).sum(axis=1) <= budget).all():
+                return False
+            supplied |= matches
+        return ((shown & ~supplied).sum(axis=1) <= budget).all()
+
     for i, line in enumerate(lines):
         l, t, r, b = line["expectedBox"]
         band = expected[t:b, l:r]
@@ -129,17 +174,23 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
         if not shown.any() or not np.ptp(band[shown], axis=0).any():
             excluded.add(i)
             continue
-        candidates = locate(out, band, shown, l)
+        section = out[t:b, l:r]
+        candidates = []
+        if agrees(section, band, shown):
+            candidates.append(t)
+        for y in locate(out, band, shown, l, changed_starts(b - t)):
+            if y == t:
+                continue
+            # Glyphs or suffixes already visible here in truth cannot be an
+            # additional copy in the output, even if no DOM box names them.
+            ref = expected[y : y + b - t, l:r]
+            if ref.shape == band.shape:
+                judged = shown & mask[y : y + b - t, l:r]
+                if agrees(out[y : y + b - t, l:r], ref, judged):
+                    continue
+            candidates.append(y)
         if not candidates:
-            # A damaged line can retain only part of its ink. Look for
-            # surviving rows at the expected position, excluding flat rows.
-            section = out[t:b, l:r]
-            survives = section.shape == band.shape and any(
-                np.ptp(row[m], axis=0).any() and agrees(a[None], row[None], m[None])
-                for a, row, m in zip(section, band, shown)
-                if m.any()
-            )
-            defects[i] = "mixed" if survives else "missing"
+            defects[i] = "mixed" if mixed(line["expectedBox"], section, shown) else "missing"
             continue
         found[i] = [(y, l) for y in sorted(candidates, key=lambda y: abs(y - t))]
 
@@ -156,18 +207,21 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
         l, t, r, b = lines[i]["expectedBox"]
         for match in found[i]:
             y, _ = match
+            # Two nested DOM boxes can both match at their recorded positions.
+            # Share a match only when interpreting a possible relocation.
             pos = next(
                 (
-                    pos
+                    key
                     for row in (y, y - 1, y + 1)
-                    for left, right, height, pos in by_row[row]
+                    for left, right, height, anchored, key in by_row[row]
                     if left <= l and r <= right and abs(height - (b - t)) <= 1
+                    and not (anchored and y == t)
                 ),
                 None,
             )
             if pos is None:
-                pos = match
-                by_row[y].append((l, r, b - t, pos))
+                pos = (i, y)
+                by_row[y].append((l, r, b - t, y == t, pos))
             canonical[i, match] = pos
     owner, selected = {}, {}
     for i in sorted(widest_first, key=lambda i: len(found[i])):
@@ -195,33 +249,8 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
             defects[i] = "missing"
     for i, (y, _) in selected.items():
         line = lines[i]
-        l, t, r, b = line["expectedBox"]
+        t = line["expectedBox"][1]
         positions[i] = (line["pageBox"][1] + y - t, line["pageBox"][0])
-        shown = mask[t:b, l:r]
-        yy, xx = np.nonzero(shown)
-        # Ignore crop margins in the provenance test just as in truth matching.
-        top, bottom = int(yy.min()), int(yy.max()) + 1
-        left, right = int(xx.min()), int(xx.max()) + 1
-        for shot in shots:
-            sx = l + x0 * scale - shot["left"] * scale + left
-            sy = t + y0 * scale - (shot["y"] + shot["top"]) * scale + top
-            h, w = bottom - top, right - left
-            if (
-                sx < 0
-                or sy < 0
-                or sx + w > (shot["right"] - shot["left"]) * scale
-                or sy + h > (shot["bottom"] - shot["top"]) * scale
-            ):
-                continue
-            source = pixels(shot["file"])[sy : sy + h, sx : sx + w]
-            if agrees(
-                out[y + top : y + bottom, l + left : l + right],
-                source,
-                shown[top:bottom, left:right],
-            ):
-                break
-        else:
-            defects[i] = "mixed"
     for i in widest_first:
         for match in found[i]:
             pos = canonical[i, match]
