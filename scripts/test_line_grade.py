@@ -194,6 +194,75 @@ class LinePlants(unittest.TestCase):
             self.truth, [("Bravo", "missing")], words=["Alpha", "Charlie", "Delta"]
         )
 
+    def set_lines(self, entries):
+        path = self.case / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["lines"] = [
+            {"text": text, "fixed": None, "pageBox": box, "expectedBox": box}
+            for text, box in entries
+        ]
+        path.write_text(json.dumps(manifest))
+
+    def test_text_edits_with_repeated_lines(self):
+        expected = ["Alpha", "▾", "Bravo", "Charlie", "▾", "Delta"]
+        self.set_lines((text, [12, y, 60, y + 10]) for text, y in zip(expected, range(4, 84, 13)))
+        cases = [
+            (expected, "pass", [], []),
+            (["Alpha", "Bravo", "Charlie", "▾", "Delta"], "WRONG", ["missing"], []),
+            (["Alpha", "▾", "Bravo", "New", "Charlie", "▾", "Delta"], "WRONG", [], ["New"]),
+            (["Alpha", "▾", "Charlie", "Bravo", "▾", "Delta"], "WRONG",
+             ["out_of_order", "out_of_order"], []),
+            (["Alpha", "▾", "Bravo", "Bravo", "Charlie", "▾", "Delta"], "WRONG", ["doubled"], []),
+        ]
+        for words, verdict, statuses, unexpected in cases:
+            with self.subTest(words=words):
+                grade = self.grade(self.truth, words)["text_grade"]
+                self.assertEqual(grade["verdict"], verdict)
+                self.assertEqual([d["status"] for d in grade["defects"]], statuses)
+                self.assertEqual(grade.get("unexpected", []), unexpected)
+
+    def test_text_crop_uses_supplying_shot(self):
+        self.set_lines([
+            ("Full", [12, 24, 60, 38]),
+            ("Clipped", [90, 44, 120, 58]),
+            ("Hidden", [120, 64, 150, 78]),
+        ])
+        path = self.case / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["shots"][1]["right"] = 100
+        path.write_text(json.dumps(manifest))
+        self.truth.crop((0, 20, 100, 100)).save(self.case / "shot-1.png")
+        grade = self.grade(self.truth, ["Full"])["text_grade"]
+        self.assertEqual(grade["verdict"], "pass")
+        self.assertEqual(grade["counts"]["missing"], 0)
+        self.assertEqual(grade["partial"], [{"line": 1, "text": "Clipped"}])
+        self.assertEqual(grade["unjudged"], [2])
+        grade = self.grade(self.truth, [])["text_grade"]
+        self.assertEqual(grade["defects"], [{"line": 0, "text": "Full", "status": "missing"}])
+
+    def test_text_reads_overlapping_table_cells_left_to_right(self):
+        self.set_lines([
+            ("Value one", [90, 24, 130, 38]),
+            ("Label one", [12, 27, 60, 36]),
+            ("Value two", [90, 44, 130, 58]),
+            ("Label two", [12, 47, 60, 56]),
+        ])
+        grade = self.grade(self.truth, ["Label one", "Value one", "Label two", "Value two"])["text_grade"]
+        self.assertEqual((grade["verdict"], grade["counts"]["present"]), ("pass", 4))
+
+    def test_text_reads_independent_columns_top_to_bottom(self):
+        self.set_lines([
+            ("Heading", [12, 4, 142, 18]),
+            ("Right one", [105, 24, 145, 38]),
+            ("Left one", [12, 25, 60, 39]),
+            ("Left two", [12, 42, 60, 54]),
+            ("Right two", [105, 56, 145, 70]),
+            ("Left three", [12, 68, 60, 80]),
+        ])
+        words = ["Heading", "Left one", "Left two", "Left three", "Right one", "Right two"]
+        grade = self.grade(self.truth, words)["text_grade"]
+        self.assertEqual((grade["verdict"], grade["counts"]["present"]), ("pass", 6))
+
 
 if __name__ == "__main__":
     unittest.main()
