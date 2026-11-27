@@ -32,7 +32,7 @@ import json
 import math
 import sys
 
-from line_grade import image_grade, text_grade
+from line_grade import image_grade, line_mask, text_grade
 from pathlib import Path
 
 import numpy as np
@@ -68,12 +68,10 @@ m = json.loads(manifests[0].read_text())
 lines = [line for line in m.get("lines", []) if line["expectedBox"]]
 result["line_grade"] = {"verdict": "unavailable" if "lines" not in m else
                         "not_applicable" if expect == "refuse" else "no_image"}
-if args.text:
-    if expect == "refuse" or "lines" not in m:
-        cli.error("--text requires one expected page with DOM line truth")
-    result["text_grade"] = text_grade(lines, args.text.read_text(encoding="utf8"))
+if args.text and (expect == "refuse" or "lines" not in m):
+    cli.error("--text requires one expected page with DOM line truth")
 
-if code is None:
+if code is None and not args.text:
     verdict("error", why="stitch failed without refusing to join")
 
 
@@ -215,12 +213,19 @@ fair = (
     and evidence >= MIN_INFORMATIVE
     and hidden_rows == 0
 )
-result.update(narrowest_uncovered=narrowest, least_informative=evidence, rows_never_shown=hidden_rows, fair=fair)
+if code is not None:
+    result.update(narrowest_uncovered=narrowest, least_informative=evidence, rows_never_shown=hidden_rows, fair=fair)
 
-if code != 0:
+def no_image_verdict():
+    if code is None:
+        verdict("error", why="stitch failed without refusing to join")
     # Fairness approximates stitch's evidence rules; a MISS with little
     # evidence is marked for a look before it counts against the stitcher.
     verdict("MISS" if fair else "refused-ok", borderline=fair and evidence is not None and evidence < 2 * MIN_INFORMATIVE)
+
+
+if code != 0 and not args.text:
+    no_image_verdict()
 
 # Expected image.
 x0 = min(t["left"] for t in shots)
@@ -285,10 +290,16 @@ for t in shots:
             if owner_of(page_row) is t:
                 mask[(page_row - y0) * s : (page_row - y0 + 1) * s, (ca - x0) * s : (cb - x0) * s] = False
 
+judged_lines = line_mask(mask, m["blocks"]) if "lines" in m else None
+if args.text:
+    result["text_grade"] = text_grade(lines, args.text.read_text(encoding="utf8"), judged_lines)
+if code != 0:
+    no_image_verdict()
+
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
-if "lines" in m:
-    result["line_grade"] = image_grade(lines, m["blocks"], expected, mask.copy(), out, case, shots, (x0, y0), s)
+if judged_lines is not None:
+    result["line_grade"] = image_grade(lines, expected, judged_lines, out, case, shots, (x0, y0), s)
 if out.shape[:2] != (H, W):
     verdict("WRONG", why="size")
 bad = (np.abs(out - expected).max(axis=2) > 8) & mask

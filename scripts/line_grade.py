@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict, deque
 from functools import lru_cache
+from statistics import median
 
 import numpy as np
 from PIL import Image
@@ -10,7 +11,7 @@ CHANNEL_TOLERANCE = 8
 ROW_TOLERANCE = 0.005
 
 
-def report(lines, positions, defects, extra=(), excluded=()):
+def report(lines, positions, defects, extra=(), excluded=(), partial=()):
     # Each participant in an inversion is out of order. Equal heights may be
     # separate columns; their reading order is already part of the position.
     before = None
@@ -27,9 +28,8 @@ def report(lines, positions, defects, extra=(), excluded=()):
             if after is not None and p > after:
                 defects.setdefault(i, "out_of_order")
             after = min(after, p) if after is not None else p
-    counts = Counter(
-        defects.get(i, "present") for i in range(len(lines)) if i not in excluded
-    )
+    skipped = set(excluded) | {line["line"] for line in partial}
+    counts = Counter(defects.get(i, "present") for i in range(len(lines)) if i not in skipped)
     return {
         "verdict": "WRONG" if defects or extra else "pass",
         "counts": {
@@ -41,32 +41,181 @@ def report(lines, positions, defects, extra=(), excluded=()):
             for i, v in sorted(defects.items())
         ],
         **({"unjudged": sorted(excluded)} if excluded else {}),
+        **({"partial": list(partial)} if partial else {}),
         **({"unexpected": list(extra)} if extra else {}),
     }
 
 
-def text_grade(lines, text):
-    normal = lambda s: " ".join(s.split())
-    actual = defaultdict(deque)
-    for n, line in enumerate(text.splitlines()):
-        if key := normal(line):
-            actual[key].append(n)
-    positions, defects, last = {}, {}, {}
+def reading_order(lines):
+    """Order overlapping rows and independent column regions using page boxes."""
+    def box(i):
+        return lines[i]["pageBox"]
+
+    def rows(indices, overlap_quarters=0):
+        grouped = []
+        for i in sorted(indices, key=lambda i: (box(i)[1], box(i)[0])):
+            _, top, _, bottom = box(i)
+            height = bottom - top
+            shared_height = min(end, bottom) - top if grouped else 0
+            if shared_height > 0 and 4 * shared_height >= overlap_quarters * min(height, end - start):
+                grouped[-1].append(i)
+                start, end = top, min(end, bottom)
+            else:
+                grouped.append([i])
+                start, end = top, bottom
+        return grouped
+
+    def by_columns(section):
+        rhythm = rows((i for row in section for i in row), overlap_quarters=3)
+        row_of = {i: n for n, row in enumerate(rhythm) for i in row}
+        by_left = sorted(row_of, key=lambda i: box(i)[0])
+        left_rows, right_rows = Counter(), Counter(row_of.values())
+        shared = 0
+        right_edge = 0
+        split = None
+        widest = 0
+        for n, i in enumerate(by_left):
+            left, _, right, _ = box(i)
+            gap = left - right_edge
+            # A gutter separates regions only if both sides have their own
+            # vertical rhythm. Synchronized rows across it belong to a table.
+            if (
+                gap > widest
+                and len(left_rows) >= 2
+                and len(right_rows) >= 2
+                and 3 * shared <= 2 * min(len(left_rows), len(right_rows))
+                and max(left_rows) > min(right_rows)
+                and max(right_rows) > min(left_rows)
+            ):
+                split, widest = n, gap
+            row = row_of[i]
+            if row not in left_rows and right_rows[row] > 1:
+                shared += 1
+            left_rows[row] += 1
+            right_rows[row] -= 1
+            if right_rows[row] == 0:
+                del right_rows[row]
+                if left_rows[row] > 1:
+                    shared -= 1
+            right_edge = max(right_edge, right)
+        if split is None:
+            return [i for row in section for i in sorted(row, key=lambda i: box(i)[0])]
+        return by_columns(rows(by_left[:split])) + by_columns(rows(by_left[split:]))
+
+    if not lines:
+        return []
+    height = median(box(i)[3] - box(i)[1] for i in range(len(lines)))
+    left_edge = min(box(i)[0] for i in range(len(lines)))
+    right_edge = max(box(i)[2] for i in range(len(lines)))
+    ordered, section = [], []
+    page_rows = rows(range(len(lines)))
+    for n, row in enumerate(page_rows):
+        row_left = min(box(i)[0] for i in row)
+        row_right = max(box(i)[2] for i in row)
+        row_top = min(box(i)[1] for i in row)
+        row_bottom = max(box(i)[3] for i in row)
+        gap_above = row_top - max(box(i)[3] for i in page_rows[n - 1]) if n else 0
+        gap_below = min(box(i)[1] for i in page_rows[n + 1]) - row_bottom if n + 1 < len(page_rows) else 0
+        # A full-width heading or an isolated navigation row ends a section.
+        spans_page = (
+            5 * max(box(i)[2] - box(i)[0] for i in row) >= 4 * (right_edge - left_edge)
+            or (
+                len(row) >= 3
+                and 5 * (row_right - row_left) >= 4 * (right_edge - left_edge)
+                and max(gap_above, gap_below) >= height
+                and len(rows(row, overlap_quarters=3)) == 1
+            )
+        )
+        if spans_page:
+            ordered.extend(by_columns(section))
+            section = []
+            ordered.extend(sorted(row, key=lambda i: box(i)[0]))
+        else:
+            section.append(row)
+    ordered.extend(by_columns(section))
+    return [lines[i] for i in ordered]
+
+
+def align(expected, actual):
+    """Return index pairs from a longest common subsequence.
+
+    Each DP row stores one bit per actual prefix where the LCS length
+    increases. The length of any prefix is the count of its set bits.
+    """
+    matches = defaultdict(int)
+    for j, key in enumerate(actual):
+        matches[key] |= 1 << j
+    rows = [0]
+    for key in expected:
+        prev = rows[-1]
+        ends = prev | matches.get(key, 0)
+        rows.append(ends & ~(ends - ((prev << 1) | 1)))
+    i, j = len(expected), len(actual)
+    pairs = {}
+    while i and j:
+        if expected[i - 1] == actual[j - 1]:
+            pairs[i - 1] = j - 1
+            i, j = i - 1, j - 1
+        elif rows[i] & (1 << (j - 1)):
+            i -= 1
+        else:
+            j -= 1
+    return pairs
+
+
+def text_grade(lines, text, mask):
+    lines = reading_order(lines)
+    visible, excluded, partial = [], set(), []
     for i, line in enumerate(lines):
-        key = normal(line["text"])
+        l, t, r, b = line["expectedBox"]
+        pl, pt, pr, pb = line["pageBox"]
+        shown = np.count_nonzero(mask[t:b, l:r])
+        if shown == 0:
+            excluded.add(i)
+        elif shown < (pr - pl) * (pb - pt):
+            partial.append({"line": i, "text": line["text"]})
+        else:
+            visible.append(i)
+
+    def normal(value):
+        return " ".join(value.split())
+
+    expected = [normal(lines[i]["text"]) for i in visible]
+    actual = [key for line in text.splitlines() if (key := normal(line))]
+    aligned = align(expected, actual)
+    used = set(aligned.values())
+    unaligned = defaultdict(deque)
+    for j, key in enumerate(actual):
+        if j not in used:
+            unaligned[key].append(j)
+    positions, defects, last = {}, {}, {}
+    for index, i in enumerate(visible):
+        key = expected[index]
         last[key] = i
-        if actual[key]:
-            positions[i] = actual[key].popleft()
+        if index in aligned:
+            positions[i] = aligned[index]
+        elif unaligned[key]:
+            positions[i] = unaligned[key].popleft()
         else:
             defects[i] = "missing"
+
     extra = []
-    for key, matches in actual.items():
-        if matches:
-            if key in last:
-                defects[last[key]] = "doubled"
-            else:
-                extra.extend([key] * len(matches))
-    return report(lines, positions, defects, extra)
+    for j in sorted(j for remaining in unaligned.values() for j in remaining):
+        key = actual[j]
+        if key in last:
+            defects[last[key]] = "doubled"
+        else:
+            extra.append(key)
+    return report(lines, positions, defects, extra, excluded, partial)
+
+
+def line_mask(mask, blocks):
+    mask = mask.copy()
+    for block in blocks:
+        if block["expectedBox"]:
+            l, t, r, b = block["expectedBox"]
+            mask[t:b, l:r] = False
+    return mask
 
 
 def agrees(actual, target, mask):
@@ -112,7 +261,7 @@ def locate(out, target, mask, left, ys):
     return [int(y) for y in ys if agrees(out[y : y + h, left : left + w], target, mask)]
 
 
-def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
+def image_grade(lines, expected, mask, out, case, shots, origin, scale):
     positions, defects = {}, {}
     found = {}
     excluded = set()
@@ -123,10 +272,6 @@ def image_grade(lines, blocks, expected, mask, out, case, shots, origin, scale):
             return np.asarray(image.convert("RGB"))
 
     x0, y0 = origin
-    for block in blocks:
-        if block["expectedBox"]:
-            l, t, r, b = block["expectedBox"]
-            mask[t:b, l:r] = False
     # An extra occurrence must introduce pixels somewhere in its band. Restrict
     # the vertical search to bands touching such rows (and any added rows).
     h, w = min(len(out), len(expected)), min(out.shape[1], expected.shape[1])

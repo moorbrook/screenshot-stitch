@@ -71,7 +71,9 @@ On macOS, `-s none` is required: AddressSanitizer deadlocks at start-up (it spin
 
 ### Browser captures
 
-`scripts/capture.ts` and `scripts/grade.ts` (README, Browser captures) capture synthetic pages in headless Chrome like a person and grade pixels and rendered text lines against the page with its `[data-fixed]` elements hidden and its header and footer drawn once. The manifest records DOM line boxes in page and expected-image pixels. Line grading checks each rendered band at its expected position and searches changed regions for moved or doubled lines. A correct seam through a line passes. A damaged line assembled from several shots is mixed when no single shot supplies the band. Image and canvas blocks are excluded from line grading. Pass `--text <file>` to grade a merged text sequence against those lines. They find failure classes; each fixed class also gets a Rust test or a fuzz mode, which stay the landing gate. Pages under `tests/web/` are synthetic, take `?seed=`, and declare every element fixed to the window.
+`scripts/capture.ts` and `scripts/grade.ts` capture synthetic pages in headless Chrome and grade the pixels against the page with its `[data-fixed]` elements hidden and its header and footer drawn once. The manifest records DOM line boxes in page and expected-image pixels. The image line grade checks bands at their expected positions and searches changed regions for moved or doubled lines. A correct seam through a line passes. A damaged line is mixed when several shots together supply the band and no single shot does.
+
+Pass `--text <file>` to align a merged text sequence with the fully visible DOM lines in reading order. The text grade shares the image line mask and reports partly visible lines separately. It derives rows and columns from the manifest boxes. Run `uv run scripts/test_line_grade.py` to check both grades. Stitch failure classes also get a Rust test or a fuzz mode. Pages under `tests/web/` take `?seed=` and declare every element fixed to the window.
 
 ## Landing
 
