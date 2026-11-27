@@ -221,17 +221,20 @@ class LinePlants(unittest.TestCase):
                 self.assertEqual([d["status"] for d in grade["defects"]], statuses)
                 self.assertEqual(grade.get("unexpected", []), unexpected)
 
+    def crop_lower_shot(self):
+        path = self.case / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["shots"][1]["right"] = 100
+        path.write_text(json.dumps(manifest))
+        self.truth.crop((0, 20, 100, 100)).save(self.case / "shot-1.png")
+
     def test_text_crop_uses_supplying_shot(self):
         self.set_lines([
             ("Full", [12, 24, 60, 38]),
             ("Clipped", [90, 44, 120, 58]),
             ("Hidden", [120, 64, 150, 78]),
         ])
-        path = self.case / "manifest.json"
-        manifest = json.loads(path.read_text())
-        manifest["shots"][1]["right"] = 100
-        path.write_text(json.dumps(manifest))
-        self.truth.crop((0, 20, 100, 100)).save(self.case / "shot-1.png")
+        self.crop_lower_shot()
         grade = self.grade(self.truth, ["Full"])["text_grade"]
         self.assertEqual(grade["verdict"], "pass")
         self.assertEqual(grade["counts"]["missing"], 0)
@@ -239,6 +242,23 @@ class LinePlants(unittest.TestCase):
         self.assertEqual(grade["unjudged"], [2])
         grade = self.grade(self.truth, [])["text_grade"]
         self.assertEqual(grade["defects"], [{"line": 0, "text": "Full", "status": "missing"}])
+
+    def test_text_partial_line_is_optional_once(self):
+        self.set_lines([
+            ("Repeat", [12, 24, 60, 38]),
+            ("Clipped", [90, 44, 120, 58]),
+            ("Repeat", [90, 64, 120, 78]),
+        ])
+        self.crop_lower_shot()
+        words = ["Repeat", "Clipped", "Repeat"]
+        grade = self.grade(self.truth, words)["text_grade"]
+        self.assertEqual(grade["verdict"], "pass")
+        self.assertEqual(grade["counts"]["present"], 1)
+        self.assertNotIn("unexpected", grade)
+        grade = self.grade(self.truth, words + ["Clipped", "Repeat"])["text_grade"]
+        self.assertEqual(grade["verdict"], "WRONG")
+        self.assertEqual(grade["counts"]["doubled"], 1)
+        self.assertEqual(grade["unexpected"], ["Clipped"])
 
     def test_text_reads_overlapping_table_cells_left_to_right(self):
         self.set_lines([

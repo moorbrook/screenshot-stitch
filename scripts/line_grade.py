@@ -199,10 +199,13 @@ def text_grade(lines, text, mask):
         else:
             defects[i] = "missing"
 
+    optional = Counter(normal(line["text"]) for line in partial)
     extra = []
     for j in sorted(j for remaining in unaligned.values() for j in remaining):
         key = actual[j]
-        if key in last:
+        if optional[key]:
+            optional[key] -= 1
+        elif key in last:
             defects[last[key]] = "doubled"
         else:
             extra.append(key)
