@@ -394,6 +394,15 @@ class LinePlants(unittest.TestCase):
         self.assertEqual((grade["verdict"], grade["counts"]["missing"], grade.get("unexpected", [])),
                          ("WRONG", 2, ["Left one Right one"]), "join two columns into one row")
 
+    def test_tied_centers_use_the_leftmost_row_anchor(self):
+        from ocr_layout import rows
+
+        boxes = [(80, 16, 104, 25), (6, 5, 46, 35), (60, 23, 74, 27)]
+        self.assertEqual(
+            rows(boxes), [[1, 2, 0]],
+            "equal centers must choose the leftmost box as the row anchor",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

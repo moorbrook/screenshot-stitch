@@ -11,8 +11,12 @@ def rows(boxes):
     def height(i):
         return boxes[i][3] - boxes[i][1]
 
+    def row_position(i):
+        left, top, _, bottom = boxes[i]
+        return center(i), left, top, bottom
+
     def row_major(indices):
-        by_y = sorted(indices, key=center)
+        by_y = sorted(indices, key=row_position)
         start = 0
         while start < len(by_y):
             first = by_y[start]
@@ -82,8 +86,8 @@ def rows(boxes):
                 and rt < lb
                 and all(boxes[i][1] >= bottom or boxes[i][3] <= top for i in crossing)
             ):
-                left.sort(key=center)
-                right.sort(key=center)
+                left.sort(key=row_position)
+                right.sort(key=row_position)
                 if not aligned(left, right):
                     yield from row_major(i for i in crossing if boxes[i][3] <= top)
                     yield from visit(left)

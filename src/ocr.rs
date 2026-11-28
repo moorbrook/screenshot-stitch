@@ -162,13 +162,13 @@ fn order(lines: &mut [Line], sizes: &mut Vec<usize>) {
 }
 
 fn order_rows(lines: &mut [Line], sizes: &mut Vec<usize>) {
-    lines.sort_unstable_by_key(center);
+    lines.sort_by_key(row_position);
     let mut rest = lines;
     while let Some(first) = rest.first() {
         let next = rest
             .partition_point(|line| center(line) <= center(first) + (first.bottom - first.top) / 3);
         let (row, tail) = rest.split_at_mut(next);
-        row.sort_unstable_by_key(|line| (line.left, line.top));
+        row.sort_by_key(|line| (line.left, line.top));
         sizes.push(row.len());
         rest = tail;
     }
@@ -245,7 +245,7 @@ fn order_columns(lines: &mut [Line], sizes: &mut Vec<usize>) -> bool {
             3
         }
     };
-    lines.sort_unstable_by_key(|line| (band(line), center(line), line.left));
+    lines.sort_by_key(|line| (band(line), row_position(line)));
     let start = lines.partition_point(|line| band(line) == 0);
     let middle = lines.partition_point(|line| band(line) <= 1);
     let end = lines.partition_point(|line| band(line) <= 2);
@@ -264,6 +264,10 @@ fn order_columns(lines: &mut [Line], sizes: &mut Vec<usize>) -> bool {
 
 fn center(line: &Line) -> usize {
     line.top + (line.bottom - line.top) / 2
+}
+
+fn row_position(line: &Line) -> (usize, usize, usize, usize) {
+    (center(line), line.left, line.top, line.bottom)
 }
 
 fn aligned_rows(left: &[Line], right: &[Line]) -> bool {
@@ -378,6 +382,20 @@ mod tests {
         assert_eq!(
             actual.text, "left one\nleft two\nleft three\nright one\nright two\nright three\n",
             "join across gutter: independent columns must print separate rows in column order"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tied_centers_use_the_leftmost_row_anchor() -> anyhow::Result<()> {
+        let actual = reading_order([
+            ("Short", 80, 16, 104, 25),
+            ("Tall", 6, 5, 46, 35),
+            ("Later", 60, 23, 74, 27),
+        ])?;
+        assert_eq!(
+            actual.text, "Tall Later Short\n",
+            "equal centers must choose the leftmost box as the row anchor"
         );
         Ok(())
     }
