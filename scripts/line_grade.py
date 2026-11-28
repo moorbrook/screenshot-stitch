@@ -5,6 +5,7 @@ from functools import lru_cache
 from statistics import median
 
 import numpy as np
+from ocr_layout import rows as ocr_rows
 from PIL import Image
 
 CHANNEL_TOLERANCE = 8
@@ -136,36 +137,25 @@ def reading_order(lines):
     return [lines[i] for i in ordered]
 
 
-def align(expected, actual):
-    """Return index pairs from a longest common subsequence.
-
-    Each DP row stores one bit per actual prefix where the LCS length
-    increases. The length of any prefix is the count of its set bits.
-    """
-    matches = defaultdict(int)
-    for j, key in enumerate(actual):
-        matches[key] |= 1 << j
-    rows = [0]
-    for key in expected:
-        prev = rows[-1]
-        ends = prev | matches.get(key, 0)
-        rows.append(ends & ~(ends - ((prev << 1) | 1)))
-    i, j = len(expected), len(actual)
-    pairs = {}
-    while i and j:
-        if expected[i - 1] == actual[j - 1]:
-            pairs[i - 1] = j - 1
-            i, j = i - 1, j - 1
-        elif rows[i] & (1 << (j - 1)):
-            i -= 1
-        else:
-            j -= 1
-    return pairs
+def line_position(box, candidates):
+    """Assign a line by geometry before comparing its text."""
+    l, t, r, b = box
+    best = None
+    for i, (el, et, er, eb) in candidates:
+        w = min(r, er) - max(l, el)
+        h = min(b, eb) - max(t, et)
+        if w <= 0 or h <= 0 or 2 * w < min(r - l, er - el) or 2 * h < min(b - t, eb - et):
+            continue
+        overlap = w * h
+        union = (r - l) * (b - t) + (er - el) * (eb - et) - overlap
+        match = (overlap / union, -abs(t + b - et - eb), -abs(l + r - el - er), -i)
+        if best is None or match > best:
+            best = match
+    return -best[-1] if best else None
 
 
-def text_grade(lines, text, mask):
-    lines = reading_order(lines)
-    visible, excluded, partial = [], set(), []
+def text_visibility(lines, mask):
+    visible, excluded, partial = set(), set(), []
     for i, line in enumerate(lines):
         l, t, r, b = line["expectedBox"]
         pl, pt, pr, pb = line["pageBox"]
@@ -175,41 +165,80 @@ def text_grade(lines, text, mask):
         elif shown < (pr - pl) * (pb - pt):
             partial.append({"line": i, "text": line["text"]})
         else:
-            visible.append(i)
+            visible.add(i)
+    return visible, excluded, partial
 
-    def normal(value):
-        return " ".join(value.split())
 
-    expected = [normal(lines[i]["text"]) for i in visible]
-    actual = [key for line in text.splitlines() if (key := normal(line))]
-    aligned = align(expected, actual)
-    used = set(aligned.values())
-    unaligned = defaultdict(deque)
-    for j, key in enumerate(actual):
-        if j not in used:
-            unaligned[key].append(j)
-    positions, defects, last = {}, {}, {}
-    for index, i in enumerate(visible):
-        key = expected[index]
-        last[key] = i
-        if index in aligned:
-            positions[i] = aligned[index]
-        elif unaligned[key]:
-            positions[i] = unaligned[key].popleft()
-        else:
-            defects[i] = "missing"
+def normal(value):
+    return " ".join(value.split())
 
-    optional = Counter(normal(line["text"]) for line in partial)
-    extra = []
-    for j in sorted(j for remaining in unaligned.values() for j in remaining):
-        key = actual[j]
-        if optional[key]:
-            optional[key] -= 1
-        elif key in last:
-            defects[last[key]] = "doubled"
-        else:
+
+def score_text(lines, observations, visible, excluded, partial, *, whole_rows=False):
+    from rapidfuzz.distance import Levenshtein
+
+    bands = defaultdict(list)
+    for i, line in enumerate(lines):
+        if whole_rows or i not in excluded:
+            l, t, r, b = line["expectedBox"]
+            for band in range(t // 32, (b - 1) // 32 + 1):
+                bands[band].append((i, (l, t, r, b)))
+    positions, defects, extra = {}, {}, []
+    reads = defaultdict(list)
+    for j, item in enumerate(observations):
+        l, t, r, b = (item[k] for k in ("left", "top", "right", "bottom"))
+        candidates = set()
+        for band in range(t // 32, (b - 1) // 32 + 1):
+            candidates.update(bands.get(band, ()))
+        i = line_position((l, t, r, b), candidates)
+        key = normal(item["text"])
+        if whole_rows and i in excluded:
+            continue
+        if i in visible:
+            reads[i].append(key)
+        if i is None or normal(lines[i]["text"]) != key:
             extra.append(key)
-    return report(lines, positions, defects, extra, excluded, partial)
+        elif i in positions:
+            if i in visible:
+                defects[i] = "doubled"
+            else:
+                extra.append(key)
+        else:
+            positions[i] = j
+
+    for i in visible - positions.keys():
+        defects[i] = "missing"
+    grade = report(lines, {i: positions[i] for i in visible & positions.keys()}, defects, extra, excluded, partial)
+    characters = edits = 0
+    for i in visible:
+        expected = normal(lines[i]["text"])
+        seen = reads[i]
+        characters += len(expected)
+        edits += Levenshtein.distance(expected, seen[0] if seen else "") + sum(map(len, seen[1:]))
+    grade.update(judged=len(visible), characters=characters, edits=edits)
+    return grade
+
+
+def text_grade(lines, observations, mask):
+    lines = reading_order(lines)
+    return score_text(lines, observations, *text_visibility(lines, mask))
+
+
+def row_text_grade(lines, observations, mask):
+    lines = reading_order(lines)
+    visible, _, _ = text_visibility(lines, mask)
+    boxes = [line["expectedBox"] for line in lines]
+    expected, excluded = [], set()
+    for row in ocr_rows(boxes):
+        if not visible.issuperset(row):
+            excluded.add(len(expected))
+        left, top, right, bottom = zip(*(boxes[i] for i in row), strict=True)
+        expected.append({
+            "text": " ".join(normal(lines[i]["text"]) for i in row),
+            "expectedBox": (min(left), min(top), max(right), max(bottom)),
+        })
+    return score_text(
+        expected, observations, set(range(len(expected))) - excluded, excluded, (), whole_rows=True
+    )
 
 
 def line_mask(mask, blocks):

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "pillow"]
+# dependencies = ["numpy", "pillow", "rapidfuzz"]
 # ///
 """Judge one captured case (see capture.ts). Prints one JSON line.
 
@@ -31,11 +31,10 @@ import argparse
 import json
 import math
 import sys
-
-from line_grade import image_grade, line_mask, text_grade
 from pathlib import Path
 
 import numpy as np
+from line_grade import image_grade, line_mask, row_text_grade, text_grade
 from PIL import Image
 
 MIN_UNCOVERED = 30  # CSS rows
@@ -291,12 +290,42 @@ for t in shots:
                 mask[(page_row - y0) * s : (page_row - y0 + 1) * s, (ca - x0) * s : (cb - x0) * s] = False
 
 judged_lines = line_mask(mask, m["blocks"]) if "lines" in m else None
-if args.text:
-    result["text_grade"] = text_grade(lines, args.text.read_text(encoding="utf8"), judged_lines)
+out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16) if code == 0 else None
+if args.text and out is not None and out.shape[:2] != (H, W):
+    result["text_grade"] = {"verdict": "unavailable", "why": "size"}
+    result["cell_grade"] = result["text_grade"]
+elif args.text:
+    sidecar = args.text.with_name(args.text.name + ".boxes.json")
+    observations = json.loads(sidecar.read_text(encoding="utf8"))
+    if not isinstance(observations, list):
+        cli.error("OCR sidecar must contain a list of line boxes")
+    def validate_box(item):
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            cli.error("OCR line box requires text")
+        coords = [item.get(k) for k in ("left", "top", "right", "bottom")]
+        if any(type(n) is not int for n in coords):
+            cli.error("OCR line box requires integer coordinates")
+        l, t, r, b = coords
+        if not (0 <= l < r <= W and 0 <= t < b <= H):
+            cli.error("OCR line box lies outside the expected image")
+    cells = []
+    for item in observations:
+        validate_box(item)
+        pieces = item.get("cells", [item])
+        if not isinstance(pieces, list) or not pieces:
+            cli.error("OCR row cells must be a nonempty list")
+        for cell in pieces:
+            validate_box(cell)
+        if " ".join(cell["text"] for cell in pieces) != item["text"]:
+            cli.error("OCR row cells do not match the row text")
+        cells.extend(pieces)
+    if [item["text"] for item in observations] != args.text.read_text(encoding="utf8").splitlines():
+        cli.error("OCR sidecar text does not match the transcript")
+    result["text_grade"] = row_text_grade(lines, observations, judged_lines)
+    result["cell_grade"] = text_grade(lines, cells, judged_lines)
 if code != 0:
     no_image_verdict()
 
-out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16)
 result.update(stitched=[out.shape[1], out.shape[0]], expected=[W, H])
 if judged_lines is not None:
     result["line_grade"] = image_grade(lines, expected, judged_lines, out, case, shots, (x0, y0), s)

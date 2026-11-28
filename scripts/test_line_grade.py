@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "pillow"]
+# dependencies = ["numpy", "pillow", "rapidfuzz"]
 # ///
 """Exercise the referee CLI with displaced line bands and two source shots."""
 
@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,7 +57,7 @@ class LinePlants(unittest.TestCase):
         manifest = {"scale": 1, "shots": shots, "lines": lines, "blocks": []}
         (self.case / "manifest.json").write_text(json.dumps(manifest))
 
-    def grade(self, image, words=None):
+    def grade(self, image, words=None, *, observed=None, cells=None):
         image.save(self.case / "stitched.png")
         args = [
             sys.executable,
@@ -69,11 +70,33 @@ class LinePlants(unittest.TestCase):
         if words is not None:
             text = self.case / "merged.txt"
             text.write_text("\n".join(words))
+            if observed is None:
+                manifest = json.loads((self.case / "manifest.json").read_text())
+                boxes = {}
+                for line in manifest["lines"]:
+                    boxes.setdefault(line["text"], []).append(line["expectedBox"])
+                seen = Counter()
+                observed = []
+                for word in words:
+                    choices = boxes.get(word, [[150, 85, 155, 90]])
+                    observed.append(choices[seen[word] % len(choices)])
+                    seen[word] += 1
+            sidecar = [
+                dict(zip(("left", "top", "right", "bottom"), box, strict=True), text=word)
+                for word, box in zip(words, observed, strict=True)
+            ]
+            if cells is not None:
+                for row, pieces in zip(sidecar, cells, strict=True):
+                    row["cells"] = [
+                        dict(zip(("left", "top", "right", "bottom"), box, strict=True), text=word)
+                        for word, box in pieces
+                    ]
+            self.case.joinpath("merged.txt.boxes.json").write_text(json.dumps(sidecar))
             args += ["--text", str(text)]
         return json.loads(subprocess.check_output(args))
 
     def check_plant(self, image, defects, *, words=None):
-        field = "line_grade" if words is None else "text_grade"
+        field = "line_grade" if words is None else "cell_grade"
         actual = self.grade(image, words)[field]
         self.assertEqual(actual["verdict"], "WRONG")
         self.assertEqual([(d["text"], d["status"]) for d in actual["defects"]], defects)
@@ -205,7 +228,8 @@ class LinePlants(unittest.TestCase):
 
     def test_text_edits_with_repeated_lines(self):
         expected = ["Alpha", "▾", "Bravo", "Charlie", "▾", "Delta"]
-        self.set_lines((text, [12, y, 60, y + 10]) for text, y in zip(expected, range(4, 84, 13)))
+        boxes = [[12, y, 60, y + 10] for y in range(4, 82, 13)]
+        self.set_lines(zip(expected, boxes, strict=True))
         cases = [
             (expected, "pass", [], []),
             (["Alpha", "Bravo", "Charlie", "▾", "Delta"], "WRONG", ["missing"], []),
@@ -216,10 +240,36 @@ class LinePlants(unittest.TestCase):
         ]
         for words, verdict, statuses, unexpected in cases:
             with self.subTest(words=words):
-                grade = self.grade(self.truth, words)["text_grade"]
+                observed = boxes[:1] + boxes[2:] if len(words) == 5 else None
+                grade = self.grade(self.truth, words, observed=observed)["cell_grade"]
                 self.assertEqual(grade["verdict"], verdict)
                 self.assertEqual([d["status"] for d in grade["defects"]], statuses)
                 self.assertEqual(grade.get("unexpected", []), unexpected)
+
+    def test_text_misread_repeated_token_keeps_its_position(self):
+        expected = ["Repeat", "Seven", "Eight", "Repeat", "Nine"]
+        boxes = [[12, y, 60, y + 10] for y in range(4, 69, 13)]
+        self.set_lines(zip(expected, boxes, strict=True))
+        grade = self.grade(
+            self.truth, ["Repeat", "Seven", "Eight", "Seven", "Nine"], observed=boxes
+        )["cell_grade"]
+        self.assertEqual(grade["counts"], {
+            "present": 4, "missing": 1, "doubled": 0, "out_of_order": 0, "mixed": 0,
+        })
+        self.assertEqual(grade["defects"], [{"line": 3, "text": "Repeat", "status": "missing"}])
+        self.assertEqual(grade["unexpected"], ["Seven"])
+        clean = self.grade(self.truth, expected, observed=boxes)["cell_grade"]
+        self.assertEqual((clean["verdict"], clean["counts"]["present"]), ("pass", 5))
+
+    def test_wrong_size_still_gets_an_image_verdict_with_text(self):
+        grade = self.grade(
+            self.rearrange([0, 0, 1, 2, 3, 4]),
+            ["Alpha", "Alpha", "Bravo", "Charlie", "Delta"],
+            observed=[[12, y, 60, y + 14] for y in (4, 24, 44, 64, 104)],
+        )
+        self.assertEqual(grade["verdict"], "WRONG")
+        self.assertEqual(grade["line_grade"]["counts"]["doubled"], 1)
+        self.assertEqual(grade["cell_grade"], {"verdict": "unavailable", "why": "size"})
 
     def crop_lower_shot(self):
         path = self.case / "manifest.json"
@@ -235,12 +285,12 @@ class LinePlants(unittest.TestCase):
             ("Hidden", [120, 64, 150, 78]),
         ])
         self.crop_lower_shot()
-        grade = self.grade(self.truth, ["Full"])["text_grade"]
+        grade = self.grade(self.truth, ["Full"])["cell_grade"]
         self.assertEqual(grade["verdict"], "pass")
         self.assertEqual(grade["counts"]["missing"], 0)
         self.assertEqual(grade["partial"], [{"line": 1, "text": "Clipped"}])
         self.assertEqual(grade["unjudged"], [2])
-        grade = self.grade(self.truth, [])["text_grade"]
+        grade = self.grade(self.truth, [])["cell_grade"]
         self.assertEqual(grade["defects"], [{"line": 0, "text": "Full", "status": "missing"}])
 
     def test_text_partial_line_is_optional_once(self):
@@ -251,11 +301,11 @@ class LinePlants(unittest.TestCase):
         ])
         self.crop_lower_shot()
         words = ["Repeat", "Clipped", "Repeat"]
-        grade = self.grade(self.truth, words)["text_grade"]
+        grade = self.grade(self.truth, words)["cell_grade"]
         self.assertEqual(grade["verdict"], "pass")
         self.assertEqual(grade["counts"]["present"], 1)
         self.assertNotIn("unexpected", grade)
-        grade = self.grade(self.truth, words + ["Clipped", "Repeat"])["text_grade"]
+        grade = self.grade(self.truth, words + ["Clipped", "Repeat"])["cell_grade"]
         self.assertEqual(grade["verdict"], "WRONG")
         self.assertEqual(grade["counts"]["doubled"], 1)
         self.assertEqual(grade["unexpected"], ["Clipped"])
@@ -267,7 +317,7 @@ class LinePlants(unittest.TestCase):
             ("Value two", [90, 44, 130, 58]),
             ("Label two", [12, 47, 60, 56]),
         ])
-        grade = self.grade(self.truth, ["Label one", "Value one", "Label two", "Value two"])["text_grade"]
+        grade = self.grade(self.truth, ["Label one", "Value one", "Label two", "Value two"])["cell_grade"]
         self.assertEqual((grade["verdict"], grade["counts"]["present"]), ("pass", 4))
 
     def test_text_reads_independent_columns_top_to_bottom(self):
@@ -280,8 +330,61 @@ class LinePlants(unittest.TestCase):
             ("Left three", [12, 68, 60, 80]),
         ])
         words = ["Heading", "Left one", "Left two", "Left three", "Right one", "Right two"]
-        grade = self.grade(self.truth, words)["text_grade"]
+        grade = self.grade(self.truth, words)["cell_grade"]
         self.assertEqual((grade["verdict"], grade["counts"]["present"]), ("pass", 6))
+
+    def test_whole_row_and_cell_grades(self):
+        cells = [
+            [("Label", [12, 24, 55, 38]), ("Value", [91, 24, 137, 38])],
+            [("Next", [12, 44, 55, 58]), ("Entry", [91, 44, 137, 58])],
+        ]
+        self.set_lines([item for pair in cells for item in reversed(pair)])
+        grade = self.grade(
+            self.truth, ["Label Value", "Next Entry"],
+            observed=[[12, 24, 137, 38], [12, 44, 137, 58]], cells=cells,
+        )
+        for key, count in (("text_grade", 2), ("cell_grade", 4)):
+            self.assertEqual((grade[key]["verdict"], grade[key]["counts"]["present"]), ("pass", count))
+            self.assertEqual(grade[key]["edits"], 0)
+        split = self.grade(self.truth, ["Label", "Value", "Next", "Entry"])
+        self.assertEqual(split["text_grade"]["counts"]["missing"], 2, "boxes split across output lines do not print a row")
+
+    def test_whole_row_drop_double_and_swap_plants(self):
+        cells = [
+            ("Label", [12, 24, 55, 38]), ("Value", [91, 24, 137, 38]),
+            ("Next", [12, 44, 55, 58]), ("Entry", [91, 44, 137, 58]),
+        ]
+        self.set_lines(cells)
+        words = ["Label Value", "Next Entry"]
+        bounds = [[12, 24, 137, 38], [12, 44, 137, 58]]
+        for name, indices, defect, count in (
+            ("drop a row", [0], "missing", 1),
+            ("double a row", [0, 0, 1], "doubled", 1),
+            ("swap two rows", [1, 0], "out_of_order", 2),
+        ):
+            with self.subTest(plant=name):
+                grade = self.grade(self.truth, [words[i] for i in indices], observed=[bounds[i] for i in indices])["text_grade"]
+                self.assertEqual((grade["verdict"], grade["counts"][defect]), ("WRONG", count), name)
+
+    def test_whole_row_gutter_plant(self):
+        cells = [
+            ("Left one", [6, 24, 46, 32]), ("Left two", [6, 44, 46, 52]),
+            ("Left three", [6, 64, 46, 72]), ("Right one", [110, 24, 150, 32]),
+            ("Right two", [110, 54, 150, 62]), ("Right three", [110, 83, 150, 91]),
+        ]
+        self.set_lines(cells)
+        words, bounds = zip(*cells, strict=True)
+        clean = self.grade(self.truth, words, observed=bounds)["text_grade"]
+        self.assertEqual(
+            (clean["verdict"], clean["counts"]["present"]), ("pass", 6),
+            "join two columns into one row: the grader must expect separate column rows",
+        )
+        grade = self.grade(
+            self.truth, ["Left one Right one", *words[1:3], *words[4:]],
+            observed=[[6, 24, 150, 32], *bounds[1:3], *bounds[4:]],
+        )["text_grade"]
+        self.assertEqual((grade["verdict"], grade["counts"]["missing"], grade.get("unexpected", [])),
+                         ("WRONG", 2, ["Left one Right one"]), "join two columns into one row")
 
 
 if __name__ == "__main__":
