@@ -291,14 +291,20 @@ for t in shots:
 
 judged_lines = line_mask(mask, m["blocks"]) if "lines" in m else None
 out = np.asarray(Image.open(stitched).convert("RGB"), dtype=np.int16) if code == 0 else None
-if args.text and out is not None and out.shape[:2] != (H, W):
-    result["text_grade"] = {"verdict": "unavailable", "why": "size"}
-    result["cell_grade"] = result["text_grade"]
-elif args.text:
-    sidecar = args.text.with_name(args.text.name + ".boxes.json")
-    observations = json.loads(sidecar.read_text(encoding="utf8"))
+
+
+def text_scores(path, lines, line_pixels):
+    sidecar = path.with_name(path.name + ".boxes.json")
+    try:
+        observations = json.loads(sidecar.read_text(encoding="utf8"))
+    except FileNotFoundError:
+        unavailable = {"verdict": "unavailable", "why": "no sidecar"}
+        return unavailable, unavailable
     if not isinstance(observations, list):
         cli.error("OCR sidecar must contain a list of line boxes")
+
+    height, width = line_pixels.shape
+
     def validate_box(item):
         if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             cli.error("OCR line box requires text")
@@ -306,8 +312,9 @@ elif args.text:
         if any(type(n) is not int for n in coords):
             cli.error("OCR line box requires integer coordinates")
         l, t, r, b = coords
-        if not (0 <= l < r <= W and 0 <= t < b <= H):
+        if not (0 <= l < r <= width and 0 <= t < b <= height):
             cli.error("OCR line box lies outside the expected image")
+
     cells = []
     for item in observations:
         validate_box(item)
@@ -319,10 +326,16 @@ elif args.text:
         if " ".join(cell["text"] for cell in pieces) != item["text"]:
             cli.error("OCR row cells do not match the row text")
         cells.extend(pieces)
-    if [item["text"] for item in observations] != args.text.read_text(encoding="utf8").splitlines():
+    if [item["text"] for item in observations] != path.read_text(encoding="utf8").splitlines():
         cli.error("OCR sidecar text does not match the transcript")
-    result["text_grade"] = row_text_grade(lines, observations, judged_lines)
-    result["cell_grade"] = text_grade(lines, cells, judged_lines)
+    return row_text_grade(lines, observations, line_pixels), text_grade(lines, cells, line_pixels)
+
+
+if args.text and out is not None and out.shape[:2] != (H, W):
+    result["text_grade"] = {"verdict": "unavailable", "why": "size"}
+    result["cell_grade"] = result["text_grade"]
+elif args.text:
+    result["text_grade"], result["cell_grade"] = text_scores(args.text, lines, judged_lines)
 if code != 0:
     no_image_verdict()
 

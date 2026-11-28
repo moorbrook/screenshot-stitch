@@ -77,9 +77,7 @@ On macOS, `-s none` is required: AddressSanitizer deadlocks at start-up (it spin
 
 `scripts/capture.ts` and `scripts/grade.ts` capture synthetic pages in headless Chrome and grade the pixels against the page with its `[data-fixed]` elements hidden and its header and footer drawn once. The manifest records DOM line boxes in page and expected-image pixels. The image line grade checks bands at their expected positions and searches changed regions for moved or doubled lines. A correct seam through a line passes. A damaged line is mixed when several shots together supply the band and no single shot does.
 
-Pass `--text <file>` to grade OCR. The text referee builds whole rows from the projected DOM boxes using the CLI's row and gutter rules before matching OCR output by position. It reports exact rows in order and character edits. The separate cell grade uses the original OCR boxes retained in the row sidecar.
-
-Pass `--text <file>` to grade a merged transcript and its `.boxes.json` companion. The text grade assigns recognized lines by box overlap, compares their text, then checks reading order. It shares the image line mask and reports partly visible lines separately. It derives rows and columns from the manifest boxes. Run `uv run scripts/test_line_grade.py` to check both grades. Stitch failure classes also get a Rust test or a fuzz mode. Pages under `tests/web/` take `?seed=` and declare every element fixed to the window.
+Pass `--text <file>` to grade a transcript and its `.boxes.json` companion. `text_grade` builds whole rows from the projected DOM boxes using the CLI's row and gutter rules, then matches the output by position. `cell_grade` matches the original OCR boxes to individual DOM boxes. Both grades use the image line mask and check exactness, reading order and character edits. The cell grade records partly visible boxes. Run `uv run scripts/test_line_grade.py` to check the referees. Stitch failure classes also get a Rust test or a fuzz mode. Pages under `tests/web/` take `?seed=` and declare every element fixed to the window.
 
 ## Landing
 

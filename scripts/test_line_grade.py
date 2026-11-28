@@ -57,7 +57,7 @@ class LinePlants(unittest.TestCase):
         manifest = {"scale": 1, "shots": shots, "lines": lines, "blocks": []}
         (self.case / "manifest.json").write_text(json.dumps(manifest))
 
-    def grade(self, image, words=None, *, observed=None, cells=None):
+    def grade(self, image, words=None, *, observed=None, cells=None, with_sidecar=True):
         image.save(self.case / "stitched.png")
         args = [
             sys.executable,
@@ -91,7 +91,8 @@ class LinePlants(unittest.TestCase):
                         dict(zip(("left", "top", "right", "bottom"), box, strict=True), text=word)
                         for word, box in pieces
                     ]
-            self.case.joinpath("merged.txt.boxes.json").write_text(json.dumps(sidecar))
+            if with_sidecar:
+                self.case.joinpath("merged.txt.boxes.json").write_text(json.dumps(sidecar))
             args += ["--text", str(text)]
         return json.loads(subprocess.check_output(args))
 
@@ -270,6 +271,13 @@ class LinePlants(unittest.TestCase):
         self.assertEqual(grade["verdict"], "WRONG")
         self.assertEqual(grade["line_grade"]["counts"]["doubled"], 1)
         self.assertEqual(grade["cell_grade"], {"verdict": "unavailable", "why": "size"})
+
+    def test_missing_sidecar_preserves_image_grade(self):
+        grade = self.grade(self.truth, self.words, with_sidecar=False)
+        self.assertEqual(grade["verdict"], "pass")
+        self.assertEqual(grade["line_grade"]["counts"]["present"], 4)
+        for key in ("text_grade", "cell_grade"):
+            self.assertEqual(grade[key], {"verdict": "unavailable", "why": "no sidecar"})
 
     def crop_lower_shot(self):
         path = self.case / "manifest.json"
