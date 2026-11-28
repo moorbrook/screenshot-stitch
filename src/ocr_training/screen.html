@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Screen glyph training</title>
+<style>
+body { margin: 10px 18px; font-size: 14px; }
+body.dark { background: #18191f; color: #eaebef; }
+main { display: grid; grid-template-columns: auto 1fr; }
+.number, .line { white-space: pre; min-height: 20px; }
+.number { text-align: right; padding: 0 12px; color: #687784; }
+.dark .number { color: #97a3ad; }
+.line { padding: 0 8px; }
+.pass { color: #17813c; }
+.dark .pass { color: #75dc8e; }
+.add { background: #dcf6df; }
+.remove { background: #ffdddd; }
+.dark .add { background: #1c382a; }
+.dark .remove { background: #4e2829; }
+.controls { display: flex; gap: 14px; }
+.controls span { display: inline-block; }
+.diff .number, .diff .line { min-height: 17px; }
+</style>
+<body><main></main>
+<script>
+const seed = Number(new URLSearchParams(location.search).get("seed") ?? 11);
+const diff = seed >= 4101 && seed <= 4148;
+let state = seed;
+function rand() {
+  state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+  return state / (2 ** 32);
+}
+function pick(xs) { return xs[Math.floor(rand() * xs.length)]; }
+function name() {
+  return Array.from({length: 2 + Math.floor(rand()*9)}, () => pick("oO0Il1qgcpvrs_azmd")).join("");
+}
+const fonts = ["JetBrainsMono Nerd Font", "Liberation Mono", "Adwaita Sans"];
+document.body.style.fontFamily = '"'+pick(fonts)+'", "Noto Color Emoji", monospace';
+document.body.style.fontVariantLigatures = seed % 2 ? "none" : "normal";
+document.body.classList.toggle("dark", seed % 2 === 0);
+document.body.classList.toggle("diff", diff);
+const root = document.querySelector("main");
+const words = ["alpha", "pipe", "result", "request", "logging", "transport", "parameter", "crop", "compile", "window"];
+const n = Math.floor(rand()*600);
+const snippets = [
+  () => `fn ${name()}(${name()}: &[u8]) -> Result<u64, Error> {`,
+  () => `    ${name()} -> ${name()} <= ${name()} && ${name()} != '${pick("oO0Il1")}';`,
+  () => `let ${name()} = match ${name()} { Ok(${name()}) => Some(${name()}), Err(_) => None };`,
+  () => `    Some(${name()}).map(|${name()}| ${name()} + ${Math.floor(rand()*999)}).unwrap_or(0)`,
+  () => "}"];
+const marks = ["▾", "▸", "›", "‹", "…", "👍", "👎", "✓", "+", "-"];
+function add(parent, className, text) {
+  const el = document.createElement("div"); el.className = className; el.textContent = text;
+  parent.append(el); return el;
+}
+for (let i=0;i<155;i++) {
+  add(root, "number", i%(diff ? 5 : 13) === 0 ? "…" : String(n+i));
+  const kind = diff ? [1, 2, 1, 2, 5, 6, 7, 0][i % 8] : i%11;
+  if (kind === 1 || kind === 2) {
+    const text = pick(snippets)();
+    add(root, kind === 1 ? "line add" : "line remove",
+        (kind === 1 ? "+" : "-") + (rand() < .5 ? "    " : "") + text);
+  } else if (kind === 3 || kind === 4) {
+    const el = add(root, "line", "");
+    const pass = document.createElement("span"); pass.className = "pass"; pass.textContent = "✓";
+    el.append(pass, document.createTextNode(" " + Array.from({length: 2+Math.floor(rand()*9)}, () => pick(words)).join(" ")));
+  } else if (kind === 5) {
+    const el = add(root, "line controls", "");
+    for (const text of diff ? ["▾", "…", "👍", "👎"] : ["Copy", "Retry", "👍", "👎"]) {
+      const span = document.createElement("span"); span.textContent = text; el.append(span);
+    }
+  } else if (kind === 6) {
+    add(root, "line", pick(marks));
+  } else if (kind === 7) {
+    add(root, "line", `${pick(marks)} ${name()}/${name()}.rs › line ${n+i}`);
+  } else {
+    add(root, "line", pick(snippets)());
+  }
+}
+</script>

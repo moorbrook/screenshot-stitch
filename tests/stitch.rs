@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 mod common;
 use screenshot_stitch::{Frame, Pixel, compose, plan, png_io};
@@ -161,6 +161,122 @@ fn cli_reference() -> Result<()> {
         ),
         "CLI output PNG metadata"
     );
+    Ok(())
+}
+
+#[test]
+fn cli_text_reads_each_column_top_to_bottom() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let shot = dir.path().join("columns.png");
+    let output = dir.path().join("stitched.png");
+    let text = dir.path().join("stitched.txt");
+    let width = 580;
+    let mut pixels = vec![[255; 4]; width * 390];
+    let glyph = |c| match c {
+        'A' => [14, 17, 17, 31, 17, 17, 17],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'G' => [14, 17, 16, 23, 17, 17, 14],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'N' => [17, 25, 21, 19, 17, 17, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        _ => unreachable!("unknown fixture glyph {c}"),
+    };
+    for (word, left, top) in [
+        ("ORANGEORANGEORANGE", 40, 25),
+        ("APPLE", 40, 110),
+        ("PEAR", 40, 210),
+        ("GRAPE", 40, 310),
+        ("ORANGE", 340, 135),
+        ("GRAPE", 340, 235),
+        ("APPLE", 340, 335),
+    ] {
+        for (i, c) in word.chars().enumerate() {
+            for (row, mask) in glyph(c).into_iter().enumerate() {
+                for col in 0..5 {
+                    if mask & (16 >> col) != 0 {
+                        let x = left + (i * 6 + col) * 4;
+                        let y = top + row * 4;
+                        for dy in 0..4 {
+                            pixels[(y + dy) * width + x..][..4].fill([0, 0, 0, 255]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    png_io::write(
+        &shot,
+        &Frame::new(width, pixels)?,
+        &png_io::Metadata::default(),
+    )?;
+    std::fs::write(
+        dir.path().join("json.py"),
+        "with open(__file__ + '.imported', 'w'):\n    pass\n",
+    )?;
+    let result = Command::new(env!("CARGO_BIN_EXE_stitch"))
+        .current_dir(dir.path())
+        .env("PYTHONPATH", dir.path())
+        .arg("-o")
+        .arg(&output)
+        .arg("--text")
+        .arg(&text)
+        .arg(&shot)
+        .output()?;
+    assert!(
+        !dir.path().join("json.py.imported").exists(),
+        "OCR imported Python code from the input folder"
+    );
+    assert!(
+        result.status.success(),
+        "CLI rejected OCR fixture: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    verify_ocr_column_rows(&text, &dir.path().join("stitched.txt.boxes.json"))?;
+    assert_eq!(std::fs::read(&output)?, std::fs::read(&shot)?);
+    Ok(())
+}
+
+fn verify_ocr_column_rows(text: &Path, sidecar: &Path) -> Result<()> {
+    let boxes: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(sidecar)?)?;
+    let words: Vec<_> = boxes.iter().map(|line| line["text"].as_str()).collect();
+    assert_eq!(
+        words,
+        std::fs::read_to_string(text)?
+            .lines()
+            .map(Some)
+            .collect::<Vec<_>>(),
+        "sidecar rows must follow the printed transcript"
+    );
+    assert_eq!(
+        boxes.len(),
+        7,
+        "each rendered line needs a separate OCR row"
+    );
+    for (line, (left, top)) in boxes.iter().zip([
+        (40, 25),
+        (40, 110),
+        (40, 210),
+        (40, 310),
+        (340, 135),
+        (340, 235),
+        (340, 335),
+    ]) {
+        let x = line["left"].as_u64().context("OCR row has no left edge")?;
+        let y = line["top"].as_u64().context("OCR row has no top edge")?;
+        assert!(
+            x.abs_diff(left) < 40 && y.abs_diff(top) < 20,
+            "OCR must read the heading, then down the left column before reading the right column"
+        );
+    }
+    for line in boxes {
+        let confidence = line["confidence"]
+            .as_f64()
+            .filter(|score| (0.0..=1.0).contains(score))
+            .ok_or_else(|| anyhow::anyhow!("OCR box lacks a valid confidence"))?;
+        assert_eq!(line["low_confidence"].as_bool(), Some(confidence < 0.8));
+    }
     Ok(())
 }
 

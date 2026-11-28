@@ -37,6 +37,37 @@ The output keeps the first input's colour profile (an sRGB chunk or an ICC profi
 
 `--timings` prints the time spent decoding, matching, composing and encoding.
 
+### Saving text with the image (experimental)
+
+```sh
+stitch -o page.png --text page.txt shot3.png shot1.png shot2.png
+```
+
+`--text` runs local OCR on the stitched image and writes one UTF-8 line
+per visual row within a recognized column. Separate text columns read
+down, then across. Boxes on one row join from left to right with spaces.
+Aligned tables read across each whole row.
+Small, clipped or stylized text can be missed or misread. `--force` applies
+to all output files. The companion `page.txt.boxes.json` records each
+row in the same order, with its text and pixel coordinates
+(`left`, `top`, `right`, `bottom`). Right and bottom edges are exclusive.
+The row's `confidence` is the lowest of its boxes' scores. Scores below 0.8
+set `low_confidence`. A row assembled from multiple boxes also records
+the original boxes and scores in `cells`.
+
+To install the OCR dependencies on Linux or Apple Silicon macOS, install `uv` and run
+this command from the source checkout while online:
+
+```sh
+uv run --script src/ocr.py --install
+```
+
+Stitch embeds the experimental PP-OCRv6 tiny detector and screen-trained
+recognizer, with their dictionary. The OCR helper verifies each file's
+SHA-256 before loading it. ONNX Runtime runs both models on the CPU.
+Keep `uv` on `PATH` and its cache available for offline OCR. Image-only
+stitching has no OCR dependencies.
+
 ### Saving a broken scroll in parts
 
 ```sh
@@ -165,7 +196,61 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```
 
-Test fixtures are synthetic images built in the tests, plus the reference pair. Scripts are TypeScript run with `bun`.
+Test fixtures are synthetic images built in the tests, plus the reference pair. Install the OCR dependencies before running the tests. Browser capture scripts are TypeScript run with `bun`.
+
+### Rebuilding the screen OCR experiments
+
+Use node01 with Chromium, Bun, and `uv`. Keep the capture data, PaddleOCR
+sources, and all model files outside the repository. The training scripts
+use the CPU and an inline `uv` dependency list.
+
+1. Extract [PaddleOCR v3.7.0](https://github.com/PaddlePaddle/PaddleOCR/releases/tag/v3.7.0)
+   and download the official PP-OCRv6 tiny
+   [detector checkpoint](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_det_pretrained.pdparams)
+   and
+   [recognizer checkpoint](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_tiny_rec_pretrained.pdparams).
+2. Point `data` at an empty directory outside the repository. Run
+   `bash src/ocr_training/render.sh "$data" scale 12`. Adjust the last argument
+   for the host's available memory. The script captures ten training
+   scenarios at 40 seeds each, with two pages per CI rerun case. Synthetic
+   pages add code, diff signs, and controls in light and dark themes at 1×
+   and 2×. Fontconfig excludes Liberation Serif from training renders.
+3. Point `paddleocr` at the extracted source and `det_stock` and `rec_stock`
+   at the downloaded checkpoints. Train the detector. The validation
+   scorer reads fixed shots from the separate renders of sticky-table,
+   review-diff, progress-article, and the alternate refuse-chat-branches
+   page. The validation renders also exclude Liberation Serif.
+   Training stops after three evaluations without a higher exact line count.
+
+```sh
+export OMP_NUM_THREADS=24 MKL_NUM_THREADS=24 OPENBLAS_NUM_THREADS=1 OMP_WAIT_POLICY=PASSIVE
+export POLYGRAPHY_AUTOINSTALL_DEPS=0
+uv run src/ocr_training/train.py det "$paddleocr" "$det_stock" "$data" "$data/det/model" \
+  --r1d-validation "$data/validation" --serif-augmentation --steps 20000 --evaluate 200 \
+  --batch 4 --tile 512 --lr 0.00015 > "$data/det.jsonl"
+step=$(jq -ser 'map(select(has("validation"))) | max_by([.validation.exact, -.step]) | .step' "$data/det.jsonl")
+det="$data/det/model-$step.onnx"
+```
+
+4. Use the selected detector to produce recognizer crops on the training
+   renders. Train the recognizer with those crops and the rendered labels.
+   The recognizer logs both checkpoint selection scores and paired scores
+   for Nimbus Roman and Liberation Serif.
+
+```sh
+uv run src/ocr_training/detected_crops.py "$data" "$det" "$data/detected" --jobs 6 --training-only
+uv run src/ocr_training/train.py rec "$paddleocr" "$rec_stock" "$data" "$data/rec/model" \
+  --r1d-validation "$data/validation" --validation-detector "$det" --serif-augmentation \
+  --detected-crops "$data/detected" --steps 30000 --evaluate 500 --batch 24 --lr 0.0002 \
+  > "$data/rec.jsonl"
+```
+
+The training commands write an ONNX file beside every scored checkpoint.
+Select the recognizer with the same `jq` command applied to `rec.jsonl`.
+To train the small recognizer, use a separate output path, the [small
+recognizer checkpoint](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/PP-OCRv6_small_rec_pretrained.pdparams),
+and `--size small --evaluate 250 --batch 16 --lr 0.00002`. The default
+`stitch --text` install uses the bundled models described above.
 
 ### Browser captures
 
@@ -184,8 +269,8 @@ Each manifest line has `text`, a `fixed` kind (null for scrolling content), and 
 
 `line_grade` counts expected lines as `present`, `missing`, `doubled`, `out_of_order` or `mixed`. Each defect names its zero-based expected line and text. The grader checks visible pixels at each recorded position. It searches the same columns for moved or extra copies where the output changed. A seam that reproduces the expected band passes. A damaged band is mixed when several shots together can supply its pixels and no single shot can. It tolerates RGB differences of up to 8 per channel and up to 0.5% differing judged pixels per line-box row. Non-text blocks and the pixel referee's masked margins are excluded. A line with no visible ink in the judged area is listed under `unjudged`. The line verdict is `no_image` for an expected stitch without output, `not_applicable` for a must-refuse case, and `unavailable` for a capture without line metadata.
 
-With `--text`, `text_grade` compares a UTF-8 file containing one rendered line per physical line. It expects a line only when its full box fits inside the area judged by the image line grade. It lists partly visible lines under `partial` and fully masked lines under `unjudged`. It derives reading order from the page boxes. It groups vertically overlapping boxes into rows and reads each row left to right. Regions with separate columns read down each column before moving right. Columns with predominantly shared rows read across as a table.
+With `--text`, `text_grade` compares whole output rows to rows built independently from the projected DOM boxes. It applies the same column and row rules as the CLI. A truth row is judged when every member is fully visible. `cell_grade` scores the original OCR boxes in the companion sidecar against individual DOM boxes and reports partial and masked cells.
 
-The text comparison trims and collapses whitespace, skips empty lines, and preserves case and punctuation. It aligns the fully visible lines first, then accepts one optional exact match per partial line. It reports missing, doubled, and reordered lines, and lists unrecognized extra lines under `unexpected`. Text defect and visibility indices use the text reading order. Run `uv run scripts/test_line_grade.py` to exercise the line defects. Run `uv run scripts/check_round_lines.py round.jsonl` to identify cases where a successful stitch passes the pixel verdict and fails the image line check.
+Both text grades match by position before comparing case and punctuation, with whitespace collapsed. They report missing, doubled and out-of-order units, character edits, and unmatched output under `unexpected`. Run `uv run scripts/test_line_grade.py` to exercise the line defects. Run `uv run scripts/check_round_lines.py round.jsonl` to identify cases where a successful stitch passes the pixel verdict and fails the image line check.
 
 A folder holding two pages' captures (written with a prefix argument to `capture.ts`, and a different step seed for the second page so its shots fall elsewhere) is graded as must-refuse. A case is fair when consecutive shots share at least 30 rows that no header or footer covers, 6 of them informative by `stitch`'s rule.

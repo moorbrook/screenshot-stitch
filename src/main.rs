@@ -4,9 +4,12 @@ use rayon::prelude::*;
 use screenshot_stitch::{compose, plan, png_io, scan};
 use serde::Serialize;
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     time::Instant,
 };
+
+mod ocr;
 
 #[derive(Parser)]
 #[command(
@@ -20,6 +23,9 @@ struct Args {
     /// --force is given; an input is never overwritten.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Write UTF-8 rows from the joined image using experimental offline OCR.
+    #[arg(long, requires = "output", conflicts_with = "parts")]
+    text: Option<PathBuf>,
     /// Write consistent runs to part-001.png, part-002.png, ... in this folder.
     #[arg(long, conflicts_with_all = ["output", "force"])]
     parts: Option<PathBuf>,
@@ -73,12 +79,18 @@ fn main() -> Result<()> {
                 bail!("give -o <output.png> and the screenshots, or `stitch scan <dir>`");
             };
             ensure!(!args.shots.is_empty(), "no screenshots given");
-            run_stitch(&output, &args.shots, args.force, args.timings)
+            run_stitch(
+                &output,
+                args.text.as_deref(),
+                &args.shots,
+                args.force,
+                args.timings,
+            )
         }
     }
 }
 
-fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> Result<()> {
+fn resolve_output(output: &Path) -> Result<PathBuf> {
     // Checked on the argument as given: Path drops a trailing "/" or "/.".
     let last = output
         .as_os_str()
@@ -100,15 +112,39 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let name = output
         .file_name()
         .with_context(|| format!("{} is not a file name", output.display()))?;
-    let output = &std::fs::canonicalize(folder)
+    Ok(std::fs::canonicalize(folder)
         .with_context(|| format!("finding {}", folder.display()))?
-        .join(name);
+        .join(name))
+}
+
+fn run_stitch(
+    output: &Path,
+    text: Option<&Path>,
+    shots: &[PathBuf],
+    force: bool,
+    timings: bool,
+) -> Result<()> {
+    let output = &resolve_output(output)?;
     // Taken once: a file keeps its identity when it is moved, so an input
     // moved onto the output name while encoding is still recognised.
     let identities: Vec<_> = shots.iter().map(|s| identity(s)).collect();
     // --force replaces only a file that was there at this check; a name that
     // appears later is never written over.
     let replace = check_output(output, shots, &identities, force)?;
+    let text_target = text
+        .map(|path| {
+            let path = resolve_output(path)?;
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(".boxes.json");
+            let sidecar = PathBuf::from(sidecar);
+            check_distinct_outputs(output, &path)?;
+            check_distinct_outputs(output, &sidecar)?;
+            check_distinct_outputs(&path, &sidecar)?;
+            let replace = check_output(&path, shots, &identities, force)?;
+            let replace_sidecar = check_output(&sidecar, shots, &identities, force)?;
+            Ok::<_, anyhow::Error>([(path, replace), (sidecar, replace_sidecar)])
+        })
+        .transpose()?;
     let start = Instant::now();
     let inputs = shots
         .par_iter()
@@ -131,6 +167,15 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
     let matched = Instant::now();
     let image = compose(&frames, &layout)?;
     let composed = Instant::now();
+    let text = text_target
+        .as_ref()
+        .map(|_| ocr::extract(&image))
+        .transpose()?;
+    let extracted = if text.is_some() {
+        Instant::now()
+    } else {
+        composed
+    };
     // A forced replace rechecks the inputs once the image is staged, just
     // before the rename.
     png_io::publish(
@@ -145,16 +190,75 @@ fn run_stitch(output: &Path, shots: &[PathBuf], force: bool, timings: bool) -> R
         },
     )?;
     let end = Instant::now();
+    if let (Some(targets), Some(transcript)) = (text_target, text) {
+        publish_transcript(output, &targets, &transcript, shots, &identities)?;
+    }
     if timings {
+        if extracted != composed {
+            eprintln!("ocr={:.3?}", extracted - composed);
+        }
         eprintln!(
             "decode={:.3?} match={:.3?} compose={:.3?} encode={:.3?} total={:.3?}",
             decoded - start,
             matched - decoded,
             composed - matched,
-            end - composed,
+            end - extracted,
             end - start
         );
     }
+    Ok(())
+}
+
+fn publish_transcript(
+    image: &Path,
+    targets: &[(PathBuf, bool); 2],
+    transcript: &ocr::Transcript,
+    shots: &[PathBuf],
+    identities: &[Option<Identity>],
+) -> Result<()> {
+    let payloads = [transcript.text.as_bytes(), transcript.boxes.as_slice()];
+    for (index, ((path, replace), bytes)) in targets.iter().zip(payloads).enumerate() {
+        png_io::publish(
+            path,
+            *replace,
+            |mut file| Ok(file.write_all(bytes)?),
+            || {
+                check_distinct_outputs(image, path)?;
+                check_distinct_outputs(&targets[1 - index].0, path)?;
+                if *replace {
+                    check_output(path, shots, identities, true)?;
+                }
+                Ok(())
+            },
+        )
+        .with_context(|| {
+            if index == 0 {
+                format!(
+                    "PNG written to {}. Could not publish {}",
+                    image.display(),
+                    path.display()
+                )
+            } else {
+                format!(
+                    "PNG written to {} and text to {}. Could not publish {}",
+                    image.display(),
+                    targets[0].0.display(),
+                    path.display()
+                )
+            }
+        })?;
+    }
+    Ok(())
+}
+
+fn check_distinct_outputs(image: &Path, text: &Path) -> Result<()> {
+    let image_id = identity(image);
+    ensure!(
+        image != text && !(image_id.is_some() && image_id == identity(text)),
+        "outputs must name different files: {} and {}",
+        image.display(),
+        text.display()
+    );
     Ok(())
 }
 
