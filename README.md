@@ -23,13 +23,13 @@ The output is the whole scroll from top to bottom. To get a good join:
 
 - Take every shot at the same zoom.
 - Give 8-bit RGB or RGBA PNGs.
-- Make sure each shot shares several lines of text with the next one. As a guide, share twelve or more lines; blank rows don't count. In each of the two shots, at least 80% of the countable rows in the overlap must match, and the shots must share at least half the narrower one's width and at least two columns.
+- Make sure each shot shares several lines of text with the next one. As a guide, share twelve or more lines; blank rows don't count. Outside localized hover boxes, floating badges, scrollbars, and sticky edge bands (which `stitch` excises from the check), the remaining shared core must match cleanly, and the shots must share at least half the narrower one's width and at least two columns.
 
 The shots may differ in width, and may be shifted sideways relative to each other, for example by a resized window or a scroll bar. The canvas covers every placed shot, and any part no shot covers is filled with the first shot's background colour.
 
-A header or footer that appears in every shot appears once in the output. Examples are a status bar, a tab strip, a prompt line or a site's top bar. Shots cut out by hand with a region tool may each show a few more or fewer of the bar's rows, and start a few columns further left or right: the bar is found in each shot where it lies, as long as the shots' top (or bottom) edges differ by at most 64 rows. A bar is found by comparing rows inward from the screen edge, and it ends at the first row that differs between shots, so a header whose outermost row changes within the columns all shots share (a clock, say) is not found and repeats in the output. The header is taken from the first shot in scroll order, and the footer from the last.
+A header, footer, or sidebar that stays fixed across shots appears once in the output (header from the first shot in scroll order, footer from the last). Examples are a status bar, a tab strip, a prompt line, a navigation rail, or a site's top bar. Shots cut out by hand with a region tool may each show a few more or fewer of the bar's rows, and start a few columns further left or right: `stitch` locates shifted headers and footers as long as the shots' top (or bottom) edges differ by at most 64 rows, and bridges small enclosed animated sub-regions inside them (such as loading placeholders or small status changes). An unenclosed change on the outermost shared edge row (such as a full-edge changing widget) can still stop a bar from being detected there.
 
-Where two shots overlap, the lower shot takes over whole output rows from below its fixed header down. If it is narrower or shifted sideways, the side margins it leaves are filled with background, even where the shot above had pixels. A "↓ 25 lines" badge, a cursor or a hover mark near the bottom of one shot is replaced by the next shot's clean copy of those rows. Rows near the top of the lower shot that differ from the shot above, such as a sticky section header that changes from shot to shot, are drawn from the shot above instead, over its columns.
+Where two shots overlap, later frames supply the base body strips below the fixed header, while localized differences inside the overlap are cleaned up rather than corrupting the page: a "↓ 25 lines" badge, cursor, or transient card near the bottom edge disappears, a changing sticky header near the top of an overlap is kept from the shot above, and localized hover cards or floating overlays in the middle of an overlap are repaired from an unperturbed donor shot when available. Marginal gaps left by narrower or horizontally shifted frames still take the first shot's background colour.
 
 The output keeps the first input's colour profile (an sRGB chunk or an ICC profile) and physical pixel size when it has them.
 
@@ -63,9 +63,9 @@ The usual causes are:
 - two shots from different pages;
 - shots taken at different zoom levels.
 
-`stitch` would rather refuse than guess. Blank rows are not counted as evidence, because they fit any offset. Nor is a row identical to the row above or below it (a box edge beside an empty area), or a row that both shots hold so often that it fits more than 32 offsets: its count in one shot times its count in the other (stripes, a ruled background, a dithered gradient). Two shots that share only such rows are refused.
+`stitch` would rather refuse than guess. Blank or low-entropy regions carry no anchor evidence, repetitive patterns (stripes, ruled backgrounds, repeating card layouts) are downweighted by inverse-frequency MDL scoring, and shifted near-identical layouts whose remaining differences scatter across the grid fail clean-core connectedness checks.
 
-Text that repeats exactly, such as the same log line printed many times, can fit at more than one offset. `stitch` then picks the placement with the most matching rows. Include some distinctive content in the overlap, such as a line that appears only once, to settle it.
+Text or cards that repeat identically can still fit at more than one offset; inverse-frequency MDL scoring prefers joins matching unique lines over repeating boilerplate, so include some distinctive content in the overlap to settle ambiguous repeats.
 
 Size limits keep a hostile or broken file from exhausting memory:
 
