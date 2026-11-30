@@ -3,7 +3,7 @@
 
 use crate::Frame;
 use crate::v2::hough::{Peak, PeakSet, propose_pair_src};
-use crate::v2::sig::{CompactPlane, PixelSource, ShotV2, max_rgb_diff};
+use crate::v2::sig::{CompactPlane, PixelRef, PixelSource, ShotV2, max_rgb_diff};
 use crate::v2::verify::{
     BodyRegion, CellBox, VerifyCtx, VerifyResult, grid_dims_for_body, verify_overlap_with_ctx_src,
 };
@@ -80,25 +80,45 @@ pub fn solve_pair_src<P: PixelSource>(
     min_rows: usize,
 ) -> Option<PairSolution> {
     let peaks = propose_pair_src(sa, sb, fa, fb);
-    if let Some(sol) = solve_pair_with_peaks_src(sa, fa, sb, fb, &peaks, min_rows) {
+    let fa_ref = fa.as_pixel_ref();
+    let fb_ref = fb.as_pixel_ref();
+    if let Some(sol) = solve_pair_with_peaks_ref(sa, fa_ref, sb, fb_ref, &peaks, min_rows) {
         return Some(sol);
     }
     let min_w = sa.width.min(sb.width);
     if (96..190).contains(&min_w) && sa.height.min(sb.height) >= 16 {
-        let fb_peaks = crate::v2::hough::propose_narrow_fallback(fa, fb);
-        return solve_pair_with_peaks_src(sa, fa, sb, fb, &fb_peaks, min_rows);
+        let fb_peaks = crate::v2::hough::propose_narrow_fallback(fa_ref, fb_ref);
+        return solve_pair_with_peaks_ref(sa, fa_ref, sb, fb_ref, &fb_peaks, min_rows);
     }
     None
 }
 
 /// Solves a single pair `(fa, fb)` reusing a precomputed [`PeakSet`] (e.g. from `propose_folder_pairs`).
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn solve_pair_with_peaks_src<P: PixelSource>(
     sa: &ShotV2,
     fa: &P,
     sb: &ShotV2,
     fb: &P,
+    peaks: &PeakSet,
+    min_rows: usize,
+) -> Option<PairSolution> {
+    solve_pair_with_peaks_ref(
+        sa,
+        fa.as_pixel_ref(),
+        sb,
+        fb.as_pixel_ref(),
+        peaks,
+        min_rows,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn solve_pair_with_peaks_ref(
+    sa: &ShotV2,
+    fa: PixelRef<'_>,
+    sb: &ShotV2,
+    fb: PixelRef<'_>,
     peaks: &PeakSet,
     min_rows: usize,
 ) -> Option<PairSolution> {
@@ -416,11 +436,11 @@ fn is_better(cand: &PairSolution, current: Option<&PairSolution>) -> bool {
         .is_gt()
 }
 
-fn build_win_candidates_src<P: PixelSource>(
+fn build_win_candidates_src(
     su: &ShotV2,
-    fu: &P,
+    fu: PixelRef<'_>,
     sl: &ShotV2,
-    fl: &P,
+    fl: PixelRef<'_>,
     peaks: &PeakSet,
     forward: bool,
     top_bdx: Option<i32>,
@@ -495,7 +515,7 @@ struct WinBarCache {
 }
 
 impl WinBarCache {
-    fn build<P: PixelSource>(fu: &P, fl: &P, wy: i32, wx: i32) -> Self {
+    fn build(fu: PixelRef<'_>, fl: PixelRef<'_>, wy: i32, wx: i32) -> Self {
         let empty = || (Vec::new(), Vec::new());
         let crisp = fu.src_width().min(fl.src_width()) < 32;
         let max_bar_h = fu.src_height().min(fl.src_height()) / 3;
@@ -581,9 +601,9 @@ impl WinBarCache {
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn evaluate_hypothesis_src<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn evaluate_hypothesis_src(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     dy: usize,
     dx: i32,
     win_shift: Option<(i32, i32)>,
@@ -690,16 +710,16 @@ fn evaluate_hypothesis_src<P: PixelSource>(
 
 /// Checks whether two pixels match within noise tolerance (`0` crisp, `2` anti-aliased).
 #[inline]
-fn px_eq_src<P: PixelSource>(
-    a: &P,
+fn px_eq_src(
+    a: PixelRef<'_>,
     ay: usize,
     ax: usize,
-    b: &P,
+    b: PixelRef<'_>,
     by: usize,
     bx: usize,
     crisp: bool,
 ) -> bool {
-    a.px_max_diff(ay, ax, b, by, bx) <= if crisp { 0 } else { 2 }
+    a.px_max_diff(ay, ax, &b, by, bx) <= if crisp { 0 } else { 2 }
 }
 
 /// Detects fixed top header (with animated sub-hole closure + solid-bar guard),
@@ -717,8 +737,8 @@ pub fn detect_edge_chrome_src<P: PixelSource>(
     ov_w: usize,
 ) -> ChromeAnalysis {
     detect_edge_chrome_src_cached(
-        fu,
-        fl,
+        fu.as_pixel_ref(),
+        fl.as_pixel_ref(),
         body_dy,
         body_dx,
         wy,
@@ -731,9 +751,9 @@ pub fn detect_edge_chrome_src<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn detect_top_bottom_bars_cached<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn detect_top_bottom_bars_cached(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     body_dy: usize,
     body_dx: i32,
     wy: i32,
@@ -751,34 +771,36 @@ fn detect_top_bottom_bars_cached<P: PixelSource>(
     if win_w < fu.src_width().min(fl.src_width()).div_ceil(2).max(2) {
         return None;
     }
-    let top_aligned = detect_top_bar_src(
+    let top_aligned = detect_edge_bar(
         fu,
         fl,
         body_dy,
         body_dx,
-        0,
+        Some(0),
         win_ax0,
         win_bx0,
         win_w,
         max_bar_h,
         crisp,
         win_cache.map(|c| &c.top_aligned),
+        true,
     );
     let (top_l, top_u) = if wy == 0 {
         top_aligned
     } else {
-        let top_shifted = detect_top_bar_src(
+        let top_shifted = detect_edge_bar(
             fu,
             fl,
             body_dy,
             body_dx,
-            wy,
+            Some(wy),
             win_ax0,
             win_bx0,
             win_w,
             max_bar_h,
             crisp,
             win_cache.and_then(|c| c.top_shifted.as_ref()),
+            true,
         );
         if (top_shifted.0 > 0 || top_shifted.1 > 0)
             && top_shifted.0 + top_shifted.1 >= top_aligned.0 + top_aligned.1
@@ -788,7 +810,7 @@ fn detect_top_bottom_bars_cached<P: PixelSource>(
             top_aligned
         }
     };
-    let bot_aligned = detect_bottom_bar_src(
+    let bot_aligned = detect_edge_bar(
         fu,
         fl,
         body_dy,
@@ -800,11 +822,12 @@ fn detect_top_bottom_bars_cached<P: PixelSource>(
         max_bar_h,
         crisp,
         win_cache.map(|c| &c.bot_aligned),
+        false,
     );
     let (bot_u, bot_l) = if wy == 0 {
         bot_aligned
     } else {
-        let bot_shifted = detect_bottom_bar_src(
+        let bot_shifted = detect_edge_bar(
             fu,
             fl,
             body_dy,
@@ -816,6 +839,7 @@ fn detect_top_bottom_bars_cached<P: PixelSource>(
             max_bar_h,
             crisp,
             win_cache.and_then(|c| c.bot_shifted.as_ref()),
+            false,
         );
         if bot_shifted.0 >= bot_aligned.0 {
             bot_shifted
@@ -833,9 +857,9 @@ enum PureChromeKind {
     BothBars,
 }
 
-fn classify_pure_chrome_overlap<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn classify_pure_chrome_overlap(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     cand_dy: usize,
     cand_dx: i32,
     win_cands: &[WinCand],
@@ -881,9 +905,9 @@ fn classify_pure_chrome_overlap<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn detect_edge_chrome_src_cached<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn detect_edge_chrome_src_cached(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     body_dy: usize,
     body_dx: i32,
     wy: i32,
@@ -1127,9 +1151,9 @@ fn eval_bar_row_compact(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_bar_row_src<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn eval_bar_row_src(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     compact_pair: Option<(&CompactPlane, &CompactPlane)>,
     yu: usize,
     yl: usize,
@@ -1144,10 +1168,56 @@ fn eval_bar_row_src<P: PixelSource>(
     }
     let diff_tol = if crisp { 0 } else { 2 };
     let info_tol = if crisp { 0 } else { 4 };
+    if let (Some(ru_full), Some(rl_full)) = (fu.raw_row(yu), fl.raw_row(yl)) {
+        let ru = &ru_full[ax0..ax0 + win_w];
+        let rl = &rl_full[bx0..bx0 + win_w];
+        let info_row = if info_from_lower { rl } else { ru };
+        let ref_px = info_row[0];
+        if ru == rl {
+            let info = info_row
+                .iter()
+                .any(|&p| p != ref_px && max_rgb_diff(p, ref_px) > info_tol);
+            return (true, info);
+        }
+        if !crisp && win_w >= 64 {
+            let mut c_bad = 0usize;
+            for off in (0..win_w).step_by(4) {
+                let pu = ru[off];
+                let pl = rl[off];
+                if pu != pl && max_rgb_diff(pu, pl) > 2 {
+                    c_bad += 1;
+                    if c_bad * 100 > win_w {
+                        return (false, false);
+                    }
+                }
+            }
+        }
+        let mut n_bad = 0usize;
+        let mut info = false;
+        for off in 0..win_w {
+            let pu = ru[off];
+            let pl = rl[off];
+            if pu != pl && max_rgb_diff(pu, pl) > diff_tol {
+                n_bad += 1;
+            }
+            if !info {
+                let ip = info_row[off];
+                if ip != ref_px && max_rgb_diff(ip, ref_px) > info_tol {
+                    info = true;
+                }
+            }
+        }
+        let matched = if crisp {
+            n_bad == 0
+        } else {
+            n_bad * 100 <= win_w
+        };
+        return (matched, info);
+    }
     if !crisp && win_w >= 64 {
         let mut c_bad = 0usize;
         for off in (0..win_w).step_by(4) {
-            if fu.px_max_diff(yu, ax0 + off, fl, yl, bx0 + off) > 2 {
+            if fu.px_max_diff(yu, ax0 + off, &fl, yl, bx0 + off) > 2 {
                 c_bad += 1;
                 if c_bad * 100 > win_w {
                     return (false, false);
@@ -1159,14 +1229,14 @@ fn eval_bar_row_src<P: PixelSource>(
     let mut n_bad = 0usize;
     let mut info = false;
     for off in 0..win_w {
-        if fu.px_max_diff(yu, ax0 + off, fl, yl, bx0 + off) > diff_tol {
+        if fu.px_max_diff(yu, ax0 + off, &fl, yl, bx0 + off) > diff_tol {
             n_bad += 1;
         }
         if !info {
             let is_i = if info_from_lower {
-                fl.px_max_diff(yl, bx0 + off, fl, yl, bx0) > info_tol
+                fl.px_max_diff(yl, bx0 + off, &fl, yl, bx0) > info_tol
             } else {
-                fu.px_max_diff(yu, ax0 + off, fu, yu, ax0) > info_tol
+                fu.px_max_diff(yu, ax0 + off, &fu, yu, ax0) > info_tol
             };
             if is_i {
                 info = true;
@@ -1182,9 +1252,9 @@ fn eval_bar_row_src<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scan_bar_rows<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn scan_bar_rows(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     yu_start: usize,
     yl_start: usize,
     step: isize,
@@ -1234,9 +1304,9 @@ fn scan_bar_rows<P: PixelSource>(
     (rows_match, rows_info)
 }
 
-fn bottom_bar_anchors<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn bottom_bar_anchors(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     wy: Option<i32>,
     max_bar_h: usize,
 ) -> Option<(usize, usize)> {
@@ -1266,31 +1336,43 @@ fn bottom_bar_anchors<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn detect_top_bar_src<P: PixelSource>(
-    fu: &P,
-    fl: &P,
+fn detect_edge_bar(
+    fu: PixelRef<'_>,
+    fl: PixelRef<'_>,
     body_dy: usize,
     body_dx: i32,
-    wy: i32,
+    wy: Option<i32>,
     ax0: usize,
     bx0: usize,
     win_w: usize,
     max_bar_h: usize,
     crisp: bool,
     cached: Option<&(Vec<bool>, Vec<bool>)>,
+    is_top: bool,
 ) -> (usize, usize) {
-    let yl_start = usize::try_from((-wy).max(0)).unwrap_or(0);
-    let yu_start = usize::try_from(wy.max(0)).unwrap_or(0);
-    if yl_start >= max_bar_h
-        || yu_start >= max_bar_h
-        || yu_start >= fu.src_height()
-        || yl_start >= fl.src_height()
-    {
-        return (0, 0);
-    }
-    let max_k = (max_bar_h - yl_start.max(yu_start))
-        .min(fu.src_height() - yu_start)
-        .min(fl.src_height() - yl_start);
+    let (yu_start, yl_start, max_k) = if is_top {
+        let delta = wy.unwrap_or(0);
+        let yl0 = usize::try_from((-delta).max(0)).unwrap_or(0);
+        let yu0 = usize::try_from(delta.max(0)).unwrap_or(0);
+        if yl0 >= max_bar_h || yu0 >= max_bar_h || yu0 >= fu.src_height() || yl0 >= fl.src_height()
+        {
+            return (0, 0);
+        }
+        let mk = (max_bar_h - yl0.max(yu0))
+            .min(fu.src_height() - yu0)
+            .min(fl.src_height() - yl0);
+        (yu0, yl0, mk)
+    } else {
+        let Some((yu0, yl0)) = bottom_bar_anchors(fu, fl, wy, max_bar_h) else {
+            return (0, 0);
+        };
+        let off_u = fu.src_height() - 1 - yu0;
+        let off_l = fl.src_height() - 1 - yl0;
+        let mk = (max_bar_h.saturating_sub(off_u.max(off_l)))
+            .min(yu0 + 1)
+            .min(yl0 + 1);
+        (yu0, yl0, mk)
+    };
     if max_k == 0 {
         return (0, 0);
     }
@@ -1311,25 +1393,35 @@ fn detect_top_bar_src<P: PixelSource>(
     let row_lim = cached.map_or(max_k, |(m, _)| max_k.min(m.len()));
 
     for k in 0..row_lim {
-        let yu = yu_start + k;
-        let yl = yl_start + k;
-
+        let (yu, yl) = if is_top {
+            (yu_start + k, yl_start + k)
+        } else {
+            (yu_start - k, yl_start - k)
+        };
         let (matched, info) = if let Some((cm, ci)) = cached {
             (cm[k], ci[k])
         } else {
-            eval_bar_row_src(fu, fl, compact_pair, yu, yl, ax0, bx0, win_w, crisp, true)
+            eval_bar_row_src(fu, fl, compact_pair, yu, yl, ax0, bx0, win_w, crisp, is_top)
         };
         let bdiff = matched
-            && body_dy + yl < fu.src_height()
             && bw > 0
-            && (0..bw)
-                .step_by(4)
-                .any(|off| !px_eq_src(fu, body_dy + yl, bax + off, fl, yl, bbx + off, crisp));
+            && if is_top {
+                body_dy + yl < fu.src_height()
+                    && (0..bw).step_by(4).any(|off| {
+                        !px_eq_src(fu, body_dy + yl, bax + off, fl, yl, bbx + off, crisp)
+                    })
+            } else {
+                yu >= body_dy
+                    && yu - body_dy < fl.src_height()
+                    && (0..bw).step_by(4).any(|off| {
+                        !px_eq_src(fu, yu, bax + off, fl, yu - body_dy, bbx + off, crisp)
+                    })
+            };
 
         rows_match.push(matched);
         rows_info.push(info);
         rows_body_diff.push(bdiff);
-        row_ys.push(yl);
+        row_ys.push(if is_top { yl } else { yu });
 
         if matched {
             mismatch_run = 0;
@@ -1342,135 +1434,58 @@ fn detect_top_bar_src<P: PixelSource>(
     }
 
     let (count, has_hole_band) = find_bar_extent(&rows_match, &rows_info, &rows_body_diff);
-    if count == 0 {
+    if count == 0 || (!is_top && (count > yu_start || count > yl_start)) {
         return (0, 0);
     }
-    let yl_end = yl_start + count;
-    let yu_end = yu_start + count;
+
+    let (yu_in, yu_out, yl_in, yl_out, ret) = if is_top {
+        let yl_end = yl_start + count;
+        let yu_end = yu_start + count;
+        (
+            yu_end - 1,
+            yu_end,
+            yl_end - 1,
+            yl_end,
+            (yl_end.min(fl.src_height()), yu_end.min(fu.src_height())),
+        )
+    } else {
+        let yu_last = yu_start + 1 - count;
+        let yl_last = yl_start + 1 - count;
+        (
+            yu_last,
+            yu_last - 1,
+            yl_last,
+            yl_last - 1,
+            (fu.src_height() - yu_last, fl.src_height() - yl_last),
+        )
+    };
+
     if !has_hole_band && !rows_info[..count].iter().any(|&i| i) {
         if !rows_body_diff[..count].iter().any(|&d| d) {
             return (0, 0);
         }
         let y0 = row_ys[0];
-        let has_two_colors = row_ys[1..count]
-            .iter()
-            .any(|&yr| fl.px_max_diff(yr, bx0, fl, y0, bx0) > 3);
+        let has_two_colors = row_ys[1..count].iter().any(|&yr| {
+            if is_top {
+                fl.px_max_diff(yr, bx0, &fl, y0, bx0) > 3
+            } else {
+                fu.px_max_diff(yr, ax0, &fu, y0, ax0) > 3
+            }
+        });
         if !has_two_colors {
-            if yu_end >= fu.src_height() || yl_end >= fl.src_height() {
+            if is_top && (yu_out >= fu.src_height() || yl_out >= fl.src_height()) {
                 return (0, 0);
             }
-            let u_step = (0..win_w)
-                .any(|off| fu.px_max_diff(yu_end - 1, ax0 + off, fu, yu_end, ax0 + off) > 3);
-            let l_step = (0..win_w)
-                .any(|off| fl.px_max_diff(yl_end - 1, bx0 + off, fl, yl_end, bx0 + off) > 3);
+            let u_step =
+                (0..win_w).any(|off| fu.px_max_diff(yu_in, ax0 + off, &fu, yu_out, ax0 + off) > 3);
+            let l_step =
+                (0..win_w).any(|off| fl.px_max_diff(yl_in, bx0 + off, &fl, yl_out, bx0 + off) > 3);
             if !u_step || !l_step {
                 return (0, 0);
             }
         }
     }
-    (yl_end.min(fl.src_height()), yu_end.min(fu.src_height()))
-}
-
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn detect_bottom_bar_src<P: PixelSource>(
-    fu: &P,
-    fl: &P,
-    body_dy: usize,
-    body_dx: i32,
-    wy: Option<i32>,
-    ax0: usize,
-    bx0: usize,
-    win_w: usize,
-    max_bar_h: usize,
-    crisp: bool,
-    cached: Option<&(Vec<bool>, Vec<bool>)>,
-) -> (usize, usize) {
-    let Some((yu_bot, yl_bot)) = bottom_bar_anchors(fu, fl, wy, max_bar_h) else {
-        return (0, 0);
-    };
-    let off_u = fu.src_height() - 1 - yu_bot;
-    let off_l = fl.src_height() - 1 - yl_bot;
-    let max_k = (max_bar_h.saturating_sub(off_u.max(off_l)))
-        .min(yu_bot + 1)
-        .min(yl_bot + 1);
-    if max_k == 0 {
-        return (0, 0);
-    }
-
-    let mut rows_match = Vec::with_capacity(max_k.min(128));
-    let mut rows_info = Vec::with_capacity(max_k.min(128));
-    let mut rows_body_diff = Vec::with_capacity(max_k.min(128));
-    let mut row_yus: Vec<usize> = Vec::with_capacity(max_k.min(128));
-
-    let bax = usize::try_from(body_dx.max(0)).unwrap_or(0);
-    let bbx = usize::try_from((-body_dx).max(0)).unwrap_or(0);
-    let bw = (fu.src_width().saturating_sub(bax)).min(fl.src_width().saturating_sub(bbx));
-    let mut mismatch_run = 0usize;
-
-    let compact_pair = (!crisp)
-        .then(|| fu.compact_plane().zip(fl.compact_plane()))
-        .flatten();
-    let row_lim = cached.map_or(max_k, |(m, _)| max_k.min(m.len()));
-
-    for k in 0..row_lim {
-        let yu = yu_bot - k;
-        let yl = yl_bot - k;
-
-        let (matched, info) = if let Some((cm, ci)) = cached {
-            (cm[k], ci[k])
-        } else {
-            eval_bar_row_src(fu, fl, compact_pair, yu, yl, ax0, bx0, win_w, crisp, false)
-        };
-        let bdiff = matched
-            && yu >= body_dy
-            && yu - body_dy < fl.src_height()
-            && bw > 0
-            && (0..bw)
-                .step_by(4)
-                .any(|off| !px_eq_src(fu, yu, bax + off, fl, yu - body_dy, bbx + off, crisp));
-
-        rows_match.push(matched);
-        rows_info.push(info);
-        rows_body_diff.push(bdiff);
-        row_yus.push(yu);
-
-        if matched {
-            mismatch_run = 0;
-        } else {
-            mismatch_run += 1;
-            if mismatch_run > 48 {
-                break;
-            }
-        }
-    }
-
-    let (count, has_hole_band) = find_bar_extent(&rows_match, &rows_info, &rows_body_diff);
-    if count == 0 || count > yu_bot || count > yl_bot {
-        return (0, 0);
-    }
-    let yu_last = yu_bot + 1 - count;
-    let yl_last = yl_bot + 1 - count;
-    if !has_hole_band && !rows_info[..count].iter().any(|&i| i) {
-        if !rows_body_diff[..count].iter().any(|&d| d) {
-            return (0, 0);
-        }
-        let y0 = row_yus[0];
-        let has_two_colors = row_yus[1..count]
-            .iter()
-            .any(|&yr| fu.px_max_diff(yr, ax0, fu, y0, ax0) > 3);
-        if !has_two_colors {
-            let yu_next = yu_last - 1;
-            let yl_next = yl_last - 1;
-            let u_step = (0..win_w)
-                .any(|off| fu.px_max_diff(yu_last, ax0 + off, fu, yu_next, ax0 + off) > 3);
-            let l_step = (0..win_w)
-                .any(|off| fl.px_max_diff(yl_last, bx0 + off, fl, yl_next, bx0 + off) > 3);
-            if !u_step || !l_step {
-                return (0, 0);
-            }
-        }
-    }
-    (fu.src_height() - yu_last, fl.src_height() - yl_last)
+    ret
 }
 
 /// Extends an edge bar through small enclosed animated sub-regions (`z1bd` search

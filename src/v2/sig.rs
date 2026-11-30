@@ -77,8 +77,17 @@ impl ShotBundle {
     }
 }
 
+/// Non-owning uniform reference over `Frame` (RGBA) or `CompactPlane` (`YCbCr420`),
+/// avoiding multi-instantiation monomorphization across `verify`, `chrome`, and `graph`.
+#[derive(Clone, Copy, Debug)]
+pub enum PixelRef<'a> {
+    Frame(&'a Frame),
+    Compact(&'a CompactPlane),
+}
+
 /// Uniform zero-cost pixel read interface across `Frame` (RGBA) and `CompactPlane` (`YCbCr420`).
 pub trait PixelSource: Sync {
+    fn as_pixel_ref(&self) -> PixelRef<'_>;
     fn src_width(&self) -> usize;
     fn src_height(&self) -> usize;
     fn px_approx(&self, y: usize, x: usize) -> Pixel;
@@ -95,6 +104,10 @@ pub trait PixelSource: Sync {
 }
 
 impl PixelSource for Frame {
+    #[inline]
+    fn as_pixel_ref(&self) -> PixelRef<'_> {
+        PixelRef::Frame(self)
+    }
     #[inline]
     fn src_width(&self) -> usize {
         self.width()
@@ -146,6 +159,10 @@ impl PixelSource for Frame {
 }
 
 impl PixelSource for CompactPlane {
+    #[inline]
+    fn as_pixel_ref(&self) -> PixelRef<'_> {
+        PixelRef::Compact(self)
+    }
     #[inline]
     fn src_width(&self) -> usize {
         self.width
@@ -219,37 +236,11 @@ impl PixelSource for CompactPlane {
     }
     #[inline]
     fn row_exact_eq(&self, y: usize, other: &Self, oy: usize) -> bool {
-        if self.width != other.width {
-            return false;
-        }
-        if let (Some(ra), Some(rb)) = (&self.raw_pixels, &other.raw_pixels) {
-            let sa = &ra[y * self.width..(y + 1) * self.width];
-            let sb = &rb[oy * other.width..(oy + 1) * other.width];
-            return sa == sb;
-        }
-        let y_a = &self.y[y * self.width..(y + 1) * self.width];
-        let y_b = &other.y[oy * other.width..(oy + 1) * other.width];
-        if y_a != y_b {
-            return false;
-        }
-        let c_a = &self.cbcr[y * self.width..(y + 1) * self.width];
-        let c_b = &other.cbcr[oy * other.width..(oy + 1) * other.width];
-        c_a == c_b
+        self.width == other.width && self.row_planes(y) == other.row_planes(oy)
     }
     #[inline]
     fn row_lex_cmp(&self, y: usize, other: &Self, oy: usize) -> std::cmp::Ordering {
-        if let (Some(ra), Some(rb)) = (&self.raw_pixels, &other.raw_pixels) {
-            let sa = &ra[y * self.width..(y + 1) * self.width];
-            let sb = &rb[oy * other.width..(oy + 1) * other.width];
-            return sa.cmp(sb);
-        }
-        let y_a = &self.y[y * self.width..(y + 1) * self.width];
-        let y_b = &other.y[oy * other.width..(oy + 1) * other.width];
-        y_a.cmp(y_b).then_with(|| {
-            let c_a = &self.cbcr[y * self.width..(y + 1) * self.width];
-            let c_b = &other.cbcr[oy * other.width..(oy + 1) * other.width];
-            c_a.cmp(c_b)
-        })
+        self.row_planes(y).cmp(&other.row_planes(oy))
     }
     #[inline]
     fn raw_row(&self, y: usize) -> Option<&[Pixel]> {
@@ -263,6 +254,92 @@ impl PixelSource for CompactPlane {
             Some(self)
         } else {
             None
+        }
+    }
+}
+
+impl CompactPlane {
+    #[inline]
+    fn row_planes(&self, y: usize) -> (&[u8], &[u8]) {
+        let s = y * self.width;
+        let e = s + self.width;
+        if let Some(ref raw) = self.raw_pixels {
+            (bytemuck::cast_slice(&raw[s..e]), &[])
+        } else {
+            (&self.y[s..e], &self.cbcr[s..e])
+        }
+    }
+}
+
+macro_rules! delegate_pixel_ref {
+    ($($fn:ident($($arg:ident: $ty:ty),*) -> $ret:ty);* $(;)?) => {
+        $(
+            #[inline]
+            fn $fn(&self, $($arg: $ty),*) -> $ret {
+                match *self {
+                    Self::Frame(f) => f.$fn($($arg),*),
+                    Self::Compact(c) => c.$fn($($arg),*),
+                }
+            }
+        )*
+    };
+}
+
+impl PixelSource for PixelRef<'_> {
+    #[inline]
+    fn as_pixel_ref(&self) -> PixelRef<'_> {
+        *self
+    }
+    delegate_pixel_ref!(
+        src_width() -> usize;
+        src_height() -> usize;
+        px_approx(y: usize, x: usize) -> Pixel;
+        px_luma(y: usize, x: usize) -> i32;
+        px_edge_code(y: usize, x: usize, lag: usize, crisp: bool) -> u8;
+        raw_row(y: usize) -> Option<&[Pixel]>;
+    );
+    #[inline]
+    fn px_max_diff(&self, ay: usize, ax: usize, other: &Self, by: usize, bx: usize) -> i32 {
+        match (*self, *other) {
+            (Self::Frame(a), Self::Frame(b)) => a.px_max_diff(ay, ax, b, by, bx),
+            (Self::Compact(a), Self::Compact(b)) => a.px_max_diff(ay, ax, b, by, bx),
+            _ => max_rgb_diff(self.px_approx(ay, ax), other.px_approx(by, bx)),
+        }
+    }
+    #[inline]
+    fn row_exact_eq(&self, y: usize, other: &Self, oy: usize) -> bool {
+        match (*self, *other) {
+            (Self::Frame(a), Self::Frame(b)) => a.row_exact_eq(y, b, oy),
+            (Self::Compact(a), Self::Compact(b)) => a.row_exact_eq(y, b, oy),
+            _ => {
+                let w = self.src_width();
+                w == other.src_width()
+                    && (0..w).all(|x| self.px_approx(y, x) == other.px_approx(oy, x))
+            }
+        }
+    }
+    #[inline]
+    fn row_lex_cmp(&self, y: usize, other: &Self, oy: usize) -> std::cmp::Ordering {
+        match (*self, *other) {
+            (Self::Frame(a), Self::Frame(b)) => a.row_lex_cmp(y, b, oy),
+            (Self::Compact(a), Self::Compact(b)) => a.row_lex_cmp(y, b, oy),
+            _ => {
+                let w = self.src_width().min(other.src_width());
+                for x in 0..w {
+                    let ord = self.px_approx(y, x).cmp(&other.px_approx(oy, x));
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+                self.src_width().cmp(&other.src_width())
+            }
+        }
+    }
+    #[inline]
+    fn compact_plane(&self) -> Option<&CompactPlane> {
+        match *self {
+            Self::Frame(_) => None,
+            Self::Compact(c) => c.compact_plane(),
         }
     }
 }
@@ -366,6 +443,21 @@ impl ShotV2 {
             cell_cols,
         })
     }
+
+    #[must_use]
+    pub(crate) fn clone_without_cell_freq(&self) -> Self {
+        Self {
+            width: self.width,
+            height: self.height,
+            anchor_scale: self.anchor_scale,
+            anchors: self.anchors.clone(),
+            top_steps: self.top_steps.clone(),
+            bot_steps: self.bot_steps.clone(),
+            content_hash: self.content_hash,
+            cell_freq: Vec::new(),
+            cell_cols: 0,
+        }
+    }
 }
 
 #[allow(
@@ -441,7 +533,13 @@ fn build_cell_freq(
         while j < anchors.len() && anchors[j].hash == h {
             j += 1;
         }
-        let cnt = (j - i).min(255) as u8;
+        let mut distinct_y = 1usize;
+        for pair in anchors[i..j].windows(2) {
+            if pair[0].y != pair[1].y {
+                distinct_y += 1;
+            }
+        }
+        let cnt = distinct_y.min(255) as u8;
         for a in &anchors[i..j] {
             let r = usize::from(a.y) / 8;
             if r >= cell_rows {

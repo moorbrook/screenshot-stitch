@@ -3,7 +3,7 @@
 //! index for `scan`.
 
 use crate::Frame;
-use crate::v2::sig::{PixelSource, ShotV2, edge_code, max_rgb_diff, mix64};
+use crate::v2::sig::{PixelRef, PixelSource, ShotV2, edge_code, max_rgb_diff, mix64};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
@@ -81,14 +81,14 @@ pub fn propose_pair_src<P: PixelSource>(a: &ShotV2, b: &ShotV2, fa: &P, fb: &P) 
     let min_w = a.width.min(b.width);
     let min_h = a.height.min(b.height);
     if min_w < 96 || min_h < 16 || a.anchor_scale == 0 || b.anchor_scale == 0 {
-        return propose_narrow_fallback(fa, fb);
+        return propose_narrow_fallback(fa.as_pixel_ref(), fb.as_pixel_ref());
     }
     if a.anchor_scale != b.anchor_scale || a.anchors.is_empty() || b.anchors.is_empty() {
         return PeakSet::default();
     }
     let peaks = propose_pair_anchors(a, b);
     if peaks.body_peaks.is_empty() && min_w < 190 {
-        return propose_narrow_fallback(fa, fb);
+        return propose_narrow_fallback(fa.as_pixel_ref(), fb.as_pixel_ref());
     }
     peaks
 }
@@ -398,7 +398,7 @@ fn collect_peaks(
 }
 
 #[allow(clippy::too_many_lines)]
-pub(crate) fn propose_narrow_fallback<P: PixelSource>(fa: &P, fb: &P) -> PeakSet {
+pub(crate) fn propose_narrow_fallback(fa: PixelRef<'_>, fb: PixelRef<'_>) -> PeakSet {
     const BASE: u64 = 0x100_0000_01b3;
     let (wa, ha) = (fa.src_width(), fa.src_height());
     let (wb, hb) = (fb.src_width(), fb.src_height());
@@ -420,7 +420,7 @@ pub(crate) fn propose_narrow_fallback<P: PixelSource>(fa: &P, fb: &P) -> PeakSet
         pow[k] = pow[k - 1].wrapping_mul(BASE);
     }
 
-    let build_prefix = |frame: &P, w: usize, h: usize| -> (Vec<u64>, Vec<u32>) {
+    let build_prefix = |frame: PixelRef<'_>, w: usize, h: usize| -> (Vec<u64>, Vec<u32>) {
         let stride = w + 1;
         let mut pref = vec![0u64; h * stride];
         let mut diff_pref = vec![0u32; h * stride];
@@ -453,7 +453,7 @@ pub(crate) fn propose_narrow_fallback<P: PixelSource>(fa: &P, fb: &P) -> PeakSet
     let (pref_a, diff_a) = build_prefix(fa, wa, ha);
     let (pref_b, diff_b) = build_prefix(fb, wb, hb);
 
-    let row_key = |frame: &P,
+    let row_key = |frame: PixelRef<'_>,
                    w: usize,
                    pref: &[u64],
                    diff_pref: &[u32],

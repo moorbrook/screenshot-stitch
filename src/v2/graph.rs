@@ -4,17 +4,17 @@
 
 use crate::v2::chrome::{
     ChromeAnalysis, ChromeInsets, PairSolution, detect_edge_chrome_src, solve_pair_src,
-    solve_pair_with_peaks_src,
+    solve_pair_with_peaks_ref,
 };
 use crate::v2::compose_plan::{
     ChainLink, ComposePlan, RepairSpec, background_for_body, build_compose_plan,
     check_canvas_budget,
 };
 use crate::v2::hough::{propose_folder_pairs, propose_folder_pairs_with_hits};
-use crate::v2::sig::{CompactPlane, PixelSource, ShotV2};
+use crate::v2::sig::{PixelRef, PixelSource, ShotV2};
 use crate::v2::verify::{
-    BodyRegion, CellBox, check_containment_pct_src, check_containment_src, choose_clean_donor_src,
-    grid_dims_for_body, is_near_duplicate_src, verify_overlap_src,
+    BodyRegion, CellBox, check_containment_pct_ref, check_containment_ref, choose_clean_donor_ref,
+    grid_dims_for_body, is_near_duplicate_ref, verify_overlap_src,
 };
 use crate::{Frame, NoOverlap, Pixel};
 use anyhow::{Result, bail};
@@ -95,7 +95,7 @@ pub struct ScanV2Report {
 }
 
 /// Content-derived total order independent of input order and file names.
-fn content_rank<P: PixelSource>(shots: &[ShotV2], sources: &[P], indices: &[usize]) -> Vec<usize> {
+fn content_rank(shots: &[ShotV2], sources: &[PixelRef<'_>], indices: &[usize]) -> Vec<usize> {
     let mut sorted = indices.to_vec();
     sorted.sort_unstable_by(|&a, &b| {
         let sa = &shots[a];
@@ -122,7 +122,7 @@ fn content_rank<P: PixelSource>(shots: &[ShotV2], sources: &[P], indices: &[usiz
     rank
 }
 
-fn background_for_src<P: PixelSource>(src: &P, top: usize, bot: usize) -> Pixel {
+fn background_for_src(src: PixelRef<'_>, top: usize, bot: usize) -> Pixel {
     let w = src.src_width();
     let h = src.src_height();
     let r_start = top.min(h.saturating_sub(1));
@@ -192,12 +192,18 @@ pub fn plan_v2_src<P: PixelSource>(
     sources: &[P],
     min_rows: usize,
 ) -> Result<V2Plan> {
+    let refs: Vec<PixelRef<'_>> = sources.iter().map(PixelSource::as_pixel_ref).collect();
+    plan_v2_refs(shots, &refs, min_rows)
+}
+
+#[allow(clippy::too_many_lines)]
+fn plan_v2_refs(shots: &[ShotV2], sources: &[PixelRef<'_>], min_rows: usize) -> Result<V2Plan> {
     let n = sources.len();
     if n == 0 || shots.len() != n {
         bail!("mismatched shots and sources");
     }
     if n == 1 {
-        let s = &sources[0];
+        let s = sources[0];
         let (w, h) = (s.src_width(), s.src_height());
         check_canvas_budget(w, h, w.saturating_mul(h))?;
         let sizes = [(w, h)];
@@ -227,17 +233,7 @@ pub fn plan_v2_src<P: PixelSource>(
     let solved_pairs: Vec<(usize, usize, PairSolution)> = if n > 12 {
         let ordered_shots: Vec<ShotV2> = ordered
             .iter()
-            .map(|&id| ShotV2 {
-                width: shots[id].width,
-                height: shots[id].height,
-                anchor_scale: shots[id].anchor_scale,
-                anchors: shots[id].anchors.clone(),
-                top_steps: shots[id].top_steps.clone(),
-                bot_steps: shots[id].bot_steps.clone(),
-                content_hash: shots[id].content_hash,
-                cell_freq: Vec::new(),
-                cell_cols: 0,
-            })
+            .map(|&id| shots[id].clone_without_cell_freq())
             .collect();
         let mut cands = propose_folder_pairs(&ordered_shots, 3);
         let mut seen: FxHashSet<(usize, usize)> = cands.iter().map(|&(a, b, _)| (a, b)).collect();
@@ -259,13 +255,8 @@ pub fn plan_v2_src<P: PixelSource>(
             .into_par_iter()
             .filter_map(|(oi, oj, ps)| {
                 let (i, j) = (ordered[oi], ordered[oj]);
-                solve_pair_with_peaks_src(
-                    &shots[i],
-                    &sources[i],
-                    &shots[j],
-                    &sources[j],
-                    &ps,
-                    min_rows,
+                solve_pair_with_peaks_ref(
+                    &shots[i], sources[i], &shots[j], sources[j], &ps, min_rows,
                 )
                 .map(|sol| (i, j, sol))
             })
@@ -288,9 +279,9 @@ pub fn plan_v2_src<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_lines)]
-fn plan_v2_from_edges<P: PixelSource>(
+fn plan_v2_from_edges(
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     rank: &[usize],
     solved_pairs: &[(usize, usize, PairSolution)],
     min_rows: usize,
@@ -428,35 +419,22 @@ fn plan_v2_from_edges<P: PixelSource>(
     assemble_v2_plan(shots, sources, &chain)
 }
 
-#[allow(clippy::too_many_lines)]
-fn try_kruskal_chain_layout<P: PixelSource>(
-    shots: &[ShotV2],
-    sources: &[P],
-    rank: &[usize],
-    solved_pairs: &[(usize, usize, PairSolution)],
-    adj: &[Vec<(usize, PairSolution)>],
-    min_rows: usize,
-) -> Option<Vec<(usize, usize, PairSolution)>> {
-    let n = sources.len();
-    let mut edges_sorted: Vec<(usize, usize, &PairSolution)> = solved_pairs
-        .iter()
-        .map(|(a, b, sol)| {
-            let (u, v) = if sol.forward { (*a, *b) } else { (*b, *a) };
-            (u, v, sol)
-        })
-        .collect();
+fn build_spanning_layout(
+    m: usize,
+    local_rank: &[usize],
+    edges: &[(usize, usize, i64, i64, f64)],
+) -> std::result::Result<(Vec<i64>, Vec<i64>), &'static str> {
+    let mut edges_sorted: Vec<(usize, usize, i64, i64, f64)> = edges.to_vec();
     edges_sorted.sort_by(|a, b| {
-        b.2.verify
-            .mdl_score
-            .total_cmp(&a.2.verify.mdl_score)
-            .then_with(|| rank[a.0].cmp(&rank[b.0]))
-            .then_with(|| rank[a.1].cmp(&rank[b.1]))
+        b.4.total_cmp(&a.4)
+            .then_with(|| local_rank[a.0].cmp(&local_rank[b.0]))
+            .then_with(|| local_rank[a.1].cmp(&local_rank[b.1]))
     });
 
-    let mut parent: Vec<usize> = (0..n).collect();
-    let mut tree_adj = vec![Vec::<(usize, i64, i64, f64)>::new(); n];
+    let mut parent: Vec<usize> = (0..m).collect();
+    let mut tree_adj = vec![Vec::<(usize, i64, i64, f64)>::new(); m];
     let mut non_tree = Vec::new();
-    for (u, v, sol) in edges_sorted {
+    for (u, v, dy, dx, sc) in edges_sorted {
         let mut ru = u;
         while parent[ru] != ru {
             ru = parent[ru];
@@ -465,9 +443,6 @@ fn try_kruskal_chain_layout<P: PixelSource>(
         while parent[rv] != rv {
             rv = parent[rv];
         }
-        let dy = i64::try_from(sol.dy).ok()?;
-        let dx = i64::from(sol.dx);
-        let sc = sol.verify.mdl_score;
         if ru == rv {
             non_tree.push((u, v, dy, dx, sc));
         } else {
@@ -477,9 +452,9 @@ fn try_kruskal_chain_layout<P: PixelSource>(
         }
     }
 
-    let mut py = vec![0i64; n];
-    let mut px = vec![0i64; n];
-    let mut vis = vec![false; n];
+    let mut py = vec![0i64; m];
+    let mut px = vec![0i64; m];
+    let mut vis = vec![false; m];
     vis[0] = true;
     let mut stack = vec![0usize];
     while let Some(u) = stack.pop() {
@@ -493,7 +468,7 @@ fn try_kruskal_chain_layout<P: PixelSource>(
         }
     }
     if vis.iter().any(|&v| !v) {
-        return None;
+        return Err("disconnected component");
     }
 
     for (u, v, dy, dx, sc) in non_tree {
@@ -502,10 +477,31 @@ fn try_kruskal_chain_layout<P: PixelSource>(
         if (implied_dy - dy).abs() > 2 || (implied_dx - dx).abs() > 2 {
             let min_path = min_edge_on_path(&tree_adj, u, v);
             if sc + 1.5 >= min_path {
-                return None;
+                return Err("conflicting overlap cycle in group");
             }
         }
     }
+
+    Ok((py, px))
+}
+
+#[allow(clippy::too_many_lines)]
+fn try_kruskal_chain_layout(
+    shots: &[ShotV2],
+    sources: &[PixelRef<'_>],
+    rank: &[usize],
+    solved_pairs: &[(usize, usize, PairSolution)],
+    adj: &[Vec<(usize, PairSolution)>],
+    min_rows: usize,
+) -> Option<Vec<(usize, usize, PairSolution)>> {
+    let n = sources.len();
+    let mut edges = Vec::with_capacity(solved_pairs.len());
+    for (a, b, sol) in solved_pairs {
+        let (u, v) = if sol.forward { (*a, *b) } else { (*b, *a) };
+        let dy = i64::try_from(sol.dy).ok()?;
+        edges.push((u, v, dy, i64::from(sol.dx), sol.verify.mdl_score));
+    }
+    let (py, px) = build_spanning_layout(n, rank, &edges).ok()?;
 
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_unstable_by_key(|&i| (py[i], rank[i]));
@@ -616,9 +612,9 @@ fn dfs_plan_chain(
 /// Harmonizes per-frame chrome insets across adjacent chain links without breaking
 /// any link's extension or bounds, then builds donor repairs and [`ComposePlan`].
 #[allow(clippy::too_many_lines)]
-fn assemble_v2_plan<P: PixelSource>(
+fn assemble_v2_plan(
     _shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     chain: &[(usize, usize, PairSolution)],
 ) -> Result<V2Plan> {
     let n = sources.len();
@@ -873,9 +869,9 @@ fn assemble_v2_plan<P: PixelSource>(
                         if !in_upper_half && y1 - y0 <= 16 {
                             false
                         } else {
-                            choose_clean_donor_src(
-                                &sources[u],
-                                &sources[v],
+                            choose_clean_donor_ref(
+                                sources[u],
+                                sources[v],
                                 sol.dy,
                                 sol.dx,
                                 (y0, x0, y1, x1),
@@ -923,7 +919,7 @@ fn assemble_v2_plan<P: PixelSource>(
     check_canvas_budget(cw, ch, placed)?;
 
     let first = order[0];
-    let bg = background_for_src(&sources[first], insets[first].top, insets[first].bottom);
+    let bg = background_for_src(sources[first], insets[first].top, insets[first].bottom);
 
     Ok(V2Plan {
         order,
@@ -951,7 +947,8 @@ pub fn scan_v2<P: PixelSource>(
     sources: &[P],
     min_rows: usize,
 ) -> Result<ScanV2Report> {
-    Ok(scan_v2_inner(names, shots, sources, min_rows, false))
+    let refs: Vec<PixelRef<'_>> = sources.iter().map(PixelSource::as_pixel_ref).collect();
+    Ok(scan_v2_inner(names, shots, &refs, min_rows, false))
 }
 
 /// Variant of [`scan_v2`] that extracts disjoint validated sub-chains from ambiguous components (`--parts`).
@@ -964,14 +961,15 @@ pub fn parts_v2<P: PixelSource>(
     sources: &[P],
     min_rows: usize,
 ) -> Result<ScanV2Report> {
-    Ok(scan_v2_inner(names, shots, sources, min_rows, true))
+    let refs: Vec<PixelRef<'_>> = sources.iter().map(PixelSource::as_pixel_ref).collect();
+    Ok(scan_v2_inner(names, shots, &refs, min_rows, true))
 }
 
 #[allow(clippy::too_many_lines)]
-fn scan_v2_inner<P: PixelSource>(
+fn scan_v2_inner(
     names: &[String],
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     min_rows: usize,
     extract_parts: bool,
 ) -> ScanV2Report {
@@ -1013,7 +1011,7 @@ fn scan_v2_inner<P: PixelSource>(
             .filter_map(|(a, b)| {
                 if exact_matches(a, b) {
                     Some((a, b, true))
-                } else if is_near_duplicate_src(&sources[a], &sources[b]) {
+                } else if is_near_duplicate_ref(sources[a], sources[b]) {
                     Some((a, b, false))
                 } else {
                     None
@@ -1110,17 +1108,7 @@ fn scan_v2_inner<P: PixelSource>(
     // 2) Candidate pair discovery via global inverted index (plus narrow frames).
     let kept_shots: Vec<ShotV2> = kept
         .iter()
-        .map(|&id| ShotV2 {
-            width: shots[id].width,
-            height: shots[id].height,
-            anchor_scale: shots[id].anchor_scale,
-            anchors: shots[id].anchors.clone(),
-            top_steps: shots[id].top_steps.clone(),
-            bot_steps: shots[id].bot_steps.clone(),
-            content_hash: shots[id].content_hash,
-            cell_freq: Vec::new(),
-            cell_cols: 0,
-        })
+        .map(|&id| shots[id].clone_without_cell_freq())
         .collect();
 
     let (cand_pairs, folder_any_hits) = if kept.len() > 12 {
@@ -1165,7 +1153,7 @@ fn scan_v2_inner<P: PixelSource>(
             let j = kept[kj];
             let sol = match ps_opt {
                 Some(ref ps) => {
-                    solve_pair_with_peaks_src(&shots[i], &sources[i], &shots[j], &sources[j], ps, 3)
+                    solve_pair_with_peaks_ref(&shots[i], sources[i], &shots[j], sources[j], ps, 3)
                 }
                 None => solve_pair_src(&shots[i], &sources[i], &shots[j], &sources[j], 3),
             };
@@ -1184,13 +1172,13 @@ fn scan_v2_inner<P: PixelSource>(
         }
         if ow == iw && oh == ih {
             if let Some((matched, info)) =
-                check_containment_src(&sources[outer], &sources[inner], 0, 0, CONTAIN_FLOOR)
+                check_containment_ref(sources[outer], sources[inner], 0, 0, CONTAIN_FLOOR)
             {
                 return (Some((0, 0, matched, info)), None);
             }
             for dx in [0i32, -1, 1] {
                 if let Some((matched, info)) =
-                    check_containment_pct_src(&sources[outer], &sources[inner], 0, dx, 3, 80)
+                    check_containment_pct_ref(sources[outer], sources[inner], 0, dx, 3, 80)
                 {
                     return (None, Some((0, dx, matched, info)));
                 }
@@ -1212,14 +1200,14 @@ fn scan_v2_inner<P: PixelSource>(
         for &(dy, dx_i32) in &try_signed {
             if let Ok(dx) = usize::try_from(dx_i32)
                 && let Some((matched, info)) =
-                    check_containment_src(&sources[outer], &sources[inner], dy, dx, CONTAIN_FLOOR)
+                    check_containment_ref(sources[outer], sources[inner], dy, dx, CONTAIN_FLOOR)
             {
                 return (Some((dy, dx, matched, info)), None);
             }
         }
         for &(dy, dx) in &try_signed {
             if let Some((matched, info)) =
-                check_containment_pct_src(&sources[outer], &sources[inner], dy, dx, 3, 80)
+                check_containment_pct_ref(sources[outer], sources[inner], dy, dx, 3, 80)
             {
                 return (None, Some((dy, dx, matched, info)));
             }
@@ -1440,90 +1428,36 @@ fn scan_v2_inner<P: PixelSource>(
 /// Validates component spanning tree, non-tree edge conflicts, and adjacent
 /// scroll-order overlaps (`refuse-chat-branches`, `refuse-test-reruns`, `refuse-dashboard-refresh`).
 #[allow(clippy::too_many_lines)]
-fn validate_component_layout<P: PixelSource>(
+fn validate_component_layout(
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     rank: &[usize],
     comp: &[usize],
     comp_edges: &[(usize, usize, PairSolution)],
 ) -> Option<String> {
     let m = comp.len();
     let idx_of: FxHashMap<usize, usize> = comp.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-
-    let mut edges_sorted: Vec<(usize, usize, &PairSolution)> = comp_edges
+    let local_rank: Vec<usize> = comp.iter().map(|&id| rank[id]).collect();
+    let edges: Vec<(usize, usize, i64, i64, f64)> = comp_edges
         .iter()
         .map(|(a, b, sol)| {
             let (u, v) = if sol.forward { (*a, *b) } else { (*b, *a) };
-            (idx_of[&u], idx_of[&v], sol)
+            (
+                idx_of[&u],
+                idx_of[&v],
+                i64::try_from(sol.dy).unwrap_or(0),
+                i64::from(sol.dx),
+                sol.verify.mdl_score,
+            )
         })
         .collect();
-    edges_sorted.sort_by(|a, b| {
-        b.2.verify
-            .mdl_score
-            .total_cmp(&a.2.verify.mdl_score)
-            .then_with(|| rank[comp[a.0]].cmp(&rank[comp[b.0]]))
-            .then_with(|| rank[comp[a.1]].cmp(&rank[comp[b.1]]))
-    });
 
-    // Kruskal spanning tree.
-    let mut parent: Vec<usize> = (0..m).collect();
-    let mut tree_adj = vec![Vec::<(usize, i64, i64, f64)>::new(); m];
-    let mut non_tree = Vec::new();
-    for (u, v, sol) in edges_sorted {
-        let mut ru = u;
-        while parent[ru] != ru {
-            ru = parent[ru];
-        }
-        let mut rv = v;
-        while parent[rv] != rv {
-            rv = parent[rv];
-        }
-        let dy = i64::try_from(sol.dy).unwrap_or(0);
-        let dx = i64::from(sol.dx);
-        let sc = sol.verify.mdl_score;
-        if ru == rv {
-            non_tree.push((u, v, dy, dx, sc));
-        } else {
-            parent[rv] = ru;
-            tree_adj[u].push((v, dy, dx, sc));
-            tree_adj[v].push((u, -dy, -dx, sc));
-        }
-    }
+    let (py, px) = match build_spanning_layout(m, &local_rank, &edges) {
+        Ok(layout) => layout,
+        Err(msg) => return Some(msg.into()),
+    };
 
-    // Compute implied positions relative to root 0.
-    let mut py = vec![0i64; m];
-    let mut px = vec![0i64; m];
-    let mut vis = vec![false; m];
-    vis[0] = true;
-    let mut stack = vec![0usize];
-    while let Some(u) = stack.pop() {
-        for &(v, dy, dx, _) in &tree_adj[u] {
-            if !vis[v] {
-                vis[v] = true;
-                py[v] = py[u] + dy;
-                px[v] = px[u] + dx;
-                stack.push(v);
-            }
-        }
-    }
-    if vis.iter().any(|&v| !v) {
-        return Some("disconnected component".into());
-    }
-
-    // 1) Non-tree conflicting edge check: equally strong edge disagrees with spanning tree layout.
-    for (u, v, dy, dx, sc) in non_tree {
-        let implied_dy = py[v] - py[u];
-        let implied_dx = px[v] - px[u];
-        if (implied_dy - dy).abs() > 2 || (implied_dx - dx).abs() > 2 {
-            // Find minimum edge score on unique path u -> v.
-            let min_path = min_edge_on_path(&tree_adj, u, v);
-            if sc + 1.5 >= min_path {
-                return Some("conflicting overlap cycle in group".into());
-            }
-        }
-    }
-
-    // 2) Scroll-order neighbor verification at implied `(dy, dx)`.
+    // Scroll-order neighbor verification at implied `(dy, dx)`.
     let mut order: Vec<usize> = (0..m).collect();
     order.sort_unstable_by_key(|&i| (py[i], rank[comp[i]]));
     let global_order: Vec<usize> = order.iter().map(|&li| comp[li]).collect();
@@ -1541,9 +1475,9 @@ fn validate_component_layout<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_lines)]
-fn validate_scroll_neighbors<P: PixelSource>(
+fn validate_scroll_neighbors(
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     order: &[usize],
     py: &[i64],
     px: &[i64],
@@ -1640,7 +1574,7 @@ fn validate_scroll_neighbors<P: PixelSource>(
 
         // If fewer than 3 informative overlap rows exist (all flat margin), allow; otherwise reject mismatch!
         if !edge_ok
-            && has_informative_overlap_rows(&sources[u], &sources[v], dy, ax0, bx0, ov_h, ov_w)
+            && has_informative_overlap_rows(sources[u], sources[v], dy, ax0, bx0, ov_h, ov_w)
         {
             return Some("adjacent scroll-order frames disagree (fork or refresh conflict)".into());
         }
@@ -1649,9 +1583,9 @@ fn validate_scroll_neighbors<P: PixelSource>(
     None
 }
 
-fn has_informative_overlap_rows<P: PixelSource>(
-    upper: &P,
-    lower: &P,
+fn has_informative_overlap_rows(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
     dy: usize,
     ax0: usize,
     bx0: usize,
@@ -1697,73 +1631,35 @@ fn min_edge_on_path(tree_adj: &[Vec<(usize, i64, i64, f64)>], src: usize, dst: u
     0.0
 }
 
-fn plan_component_group<P: PixelSource>(
+fn plan_component_group(
     names: &[String],
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     comp: &[usize],
     comp_edges: &[(usize, usize, PairSolution)],
     min_rows: usize,
 ) -> Result<ScanV2Group> {
-    struct IndexedProxy<'a, P: PixelSource>(&'a P);
-    impl<P: PixelSource> PixelSource for IndexedProxy<'_, P> {
-        fn src_width(&self) -> usize {
-            self.0.src_width()
-        }
-        fn src_height(&self) -> usize {
-            self.0.src_height()
-        }
-        fn px_approx(&self, y: usize, x: usize) -> Pixel {
-            self.0.px_approx(y, x)
-        }
-        fn px_max_diff(&self, ay: usize, ax: usize, other: &Self, by: usize, bx: usize) -> i32 {
-            self.0.px_max_diff(ay, ax, other.0, by, bx)
-        }
-        fn px_luma(&self, y: usize, x: usize) -> i32 {
-            self.0.px_luma(y, x)
-        }
-        fn px_edge_code(&self, y: usize, x: usize, lag: usize, crisp: bool) -> u8 {
-            self.0.px_edge_code(y, x, lag, crisp)
-        }
-        fn row_exact_eq(&self, y: usize, other: &Self, oy: usize) -> bool {
-            self.0.row_exact_eq(y, other.0, oy)
-        }
-        fn row_lex_cmp(&self, y: usize, other: &Self, oy: usize) -> std::cmp::Ordering {
-            self.0.row_lex_cmp(y, other.0, oy)
-        }
-        fn raw_row(&self, y: usize) -> Option<&[Pixel]> {
-            self.0.raw_row(y)
-        }
-        fn compact_plane(&self) -> Option<&CompactPlane> {
-            self.0.compact_plane()
-        }
-    }
-
     let local_idx: FxHashMap<usize, usize> =
         comp.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-    let local_shots: Vec<ShotV2> = comp
-        .iter()
-        .map(|&id| ShotV2 {
-            width: shots[id].width,
-            height: shots[id].height,
-            anchor_scale: shots[id].anchor_scale,
-            anchors: shots[id].anchors.clone(),
-            top_steps: shots[id].top_steps.clone(),
-            bot_steps: shots[id].bot_steps.clone(),
-            content_hash: shots[id].content_hash,
-            cell_freq: shots[id].cell_freq.clone(),
-            cell_cols: shots[id].cell_cols,
-        })
-        .collect();
-    let proxies: Vec<IndexedProxy<'_, P>> =
-        comp.iter().map(|&id| IndexedProxy(&sources[id])).collect();
-    let local_rank = content_rank(&local_shots, &proxies, &(0..comp.len()).collect::<Vec<_>>());
+    let local_shots: Vec<ShotV2> = comp.iter().map(|&id| shots[id].clone()).collect();
+    let local_refs: Vec<PixelRef<'_>> = comp.iter().map(|&id| sources[id]).collect();
+    let local_rank = content_rank(
+        &local_shots,
+        &local_refs,
+        &(0..comp.len()).collect::<Vec<_>>(),
+    );
     let local_edges: Vec<(usize, usize, PairSolution)> = comp_edges
         .iter()
         .map(|(a, b, sol)| (local_idx[a], local_idx[b], sol.clone()))
         .collect();
 
-    let plan_res = plan_v2_from_edges(&local_shots, &proxies, &local_rank, &local_edges, min_rows)?;
+    let plan_res = plan_v2_from_edges(
+        &local_shots,
+        &local_refs,
+        &local_rank,
+        &local_edges,
+        min_rows,
+    )?;
 
     let global_order: Vec<usize> = plan_res.order.iter().map(|&li| comp[li]).collect();
     let shot_names: Vec<String> = global_order.iter().map(|&id| names[id].clone()).collect();
@@ -1812,10 +1708,10 @@ type ContainEval = (
 );
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn extract_parts_from_component<P: PixelSource>(
+fn extract_parts_from_component(
     names: &[String],
     shots: &[ShotV2],
-    sources: &[P],
+    sources: &[PixelRef<'_>],
     rank: &[usize],
     comp: &[usize],
     comp_edges: &[(usize, usize, PairSolution)],
@@ -1823,10 +1719,10 @@ fn extract_parts_from_component<P: PixelSource>(
     min_rows: usize,
     report: &mut ScanV2Report,
 ) {
-    struct PartSearchCtx<'a, P: PixelSource> {
+    struct PartSearchCtx<'a> {
         names: &'a [String],
         shots: &'a [ShotV2],
-        sources: &'a [P],
+        sources: &'a [PixelRef<'a>],
         rank: &'a [usize],
         comp: &'a [usize],
         adj: &'a [Vec<(usize, &'a PairSolution)>],
@@ -1842,8 +1738,8 @@ fn extract_parts_from_component<P: PixelSource>(
         best_cover: Vec<ScanV2Group>,
     }
 
-    fn validate_path<P: PixelSource>(
-        ctx: &mut PartSearchCtx<'_, P>,
+    fn validate_path(
+        ctx: &mut PartSearchCtx<'_>,
         path: &[usize],
         edges: &[(usize, usize, PairSolution)],
     ) -> Option<ScanV2Group> {
@@ -1876,8 +1772,8 @@ fn extract_parts_from_component<P: PixelSource>(
         res
     }
 
-    fn extend_from<P: PixelSource>(
-        ctx: &mut PartSearchCtx<'_, P>,
+    fn extend_from(
+        ctx: &mut PartSearchCtx<'_>,
         cur_groups: &[ScanV2Group],
         cur_covered: usize,
         cur_score: f64,
@@ -1940,8 +1836,8 @@ fn extract_parts_from_component<P: PixelSource>(
         }
     }
 
-    fn search_cover<P: PixelSource>(
-        ctx: &mut PartSearchCtx<'_, P>,
+    fn search_cover(
+        ctx: &mut PartSearchCtx<'_>,
         s_idx: usize,
         used: &mut [bool],
         cur_groups: &mut Vec<ScanV2Group>,

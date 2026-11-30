@@ -639,3 +639,107 @@ fn v2_refuses_bar_on_bar_across_different_heights() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn v2_wide_chrome_bar_does_not_poison_narrow_body_cell_freq() -> Result<()> {
+    let make_bar = |kind: u8, k: usize, w: usize| -> Vec<Pixel> {
+        (0..w)
+            .map(|c| [kind, (k * 17) as u8, ((c * 7) % 251) as u8, 255])
+            .collect()
+    };
+    let make_cut = |page: &[Vec<Pixel>], y0: usize, h: usize, w: usize| -> Result<Frame> {
+        let mut px = Vec::with_capacity(w * (h + 6));
+        for k in 0..3 {
+            px.extend(make_bar(201, k, w));
+        }
+        for row in &page[y0..y0 + h] {
+            px.extend_from_slice(&row[..w]);
+        }
+        for k in 0..3 {
+            px.extend(make_bar(202, k, w));
+        }
+        Frame::new(w, px)
+    };
+
+    // Exact crash-fedf7e geometry: 898x12 wide shot + four 40x12 narrow shots, 3px bars.
+    let page_w = 898usize;
+    let body_rows = 10usize;
+    let page: Vec<Vec<Pixel>> = (0..body_rows + 6)
+        .map(|y| (0..page_w).map(|x| glyph_pixel(y, x, 313)).collect())
+        .collect();
+
+    let cuts_spec = [(0usize, 898usize), (1, 40), (2, 40), (3, 40), (4, 40)];
+    let order = [1usize, 2, 3, 4, 0];
+    let mut frames_ordered: Vec<Option<Frame>> = (0..5).map(|_| None).collect();
+    for (&(y0, w), &slot) in cuts_spec.iter().zip(&order) {
+        frames_ordered[slot] = Some(make_cut(&page, y0, 6, w)?);
+    }
+    let frames: Vec<Frame> = frames_ordered.into_iter().map(Option::unwrap).collect();
+    let plan = plan_v2(&frames)?;
+    let stitched = compose_blits(&frames, &plan.compose)?;
+    assert_eq!((stitched.width(), stitched.height()), (898, 16));
+    for k in 0..3 {
+        assert_eq!(stitched.row(k), make_bar(201, k, 898).as_slice());
+        assert_eq!(&stitched.row(13 + k)[..40], make_bar(202, k, 40).as_slice());
+        assert!(stitched.row(13 + k)[40..].iter().all(|&p| p == WHITE));
+    }
+    assert_eq!(stitched.row(3), page[0].as_slice());
+    for (y, row) in page.iter().enumerate().take(body_rows).skip(1) {
+        assert_eq!(&stitched.row(3 + y)[..40], &row[..40]);
+        assert!(stitched.row(3 + y)[40..].iter().all(|&p| p == WHITE));
+    }
+
+    // Non-crisp analog: 898x16 vs 96x16 (body_h = 10, header = 3, footer = 3), dy = 1, dx = 0.
+    let fa_wide = make_cut(&page, 0, 10, 898)?;
+    let fb_mid = make_cut(&page, 1, 10, 96)?;
+    let sa = ShotV2::new(&fa_wide)?;
+    let sb = ShotV2::new(&fb_mid)?;
+    let sol = solve_pair(&sa, &fa_wide, &sb, &fb_mid, 3)
+        .expect("non-crisp wide-vs-narrow with periodic chrome bars must solve");
+    assert!(sol.forward);
+    assert_eq!((sol.dy, sol.dx), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn v2_crisp_blank_rows_do_not_inflate_single_row_diff_match() -> Result<()> {
+    // Exact crash-a099acb3 layout: five 40x6 cuts at y = 0..=4 on a 10-row page
+    // where overlap only has 1 matched ink row + 1 diff row + blank rows.
+    let mut page = vec![vec![WHITE; 40]; 10];
+    let dark0 = [0, 7, 30, 255];
+    let dark1 = [60, 7, 30, 255];
+    page[0][21..28].fill(dark0);
+    page[4][34..40].fill(dark0);
+    page[5][31..37].fill(dark0);
+    page[8][31..35].fill(dark1);
+    page[9][20..26].fill(dark1);
+
+    let cut = |y0: usize| -> Result<Frame> {
+        let mut px = Vec::with_capacity(40 * 6);
+        for row in &page[y0..y0 + 6] {
+            px.extend_from_slice(row);
+        }
+        Frame::new(40, px)
+    };
+    // Input order [1, 2, 3, 4, 0] matching crash-a099acb3.
+    let c0 = cut(0)?;
+    let c1 = cut(1)?;
+    let c2 = cut(2)?;
+    let s0 = ShotV2::new(&c0)?;
+    let s1 = ShotV2::new(&c1)?;
+    let s2 = ShotV2::new(&c2)?;
+    assert!(
+        solve_pair(&s1, &c1, &s0, &c0, 3).is_none(),
+        "blank row beside diff row must not turn 1-row match into 3-row match"
+    );
+    assert!(
+        solve_pair(&s2, &c2, &s0, &c0, 3).is_none(),
+        "blank row beside diff row must not join cut_2 -> cut_0"
+    );
+    let frames = [cut(1)?, cut(2)?, cut(3)?, cut(4)?, cut(0)?];
+    assert!(
+        plan_v2(&frames).is_err(),
+        "under-evidenced crisp overlap must be refused instead of producing phantom 53x13 stitch"
+    );
+    Ok(())
+}
