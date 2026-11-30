@@ -2,9 +2,9 @@
 //!
 //! Names order the work and pick which copy of a duplicate is kept; they
 //! never decide whether two shots belong together.
+use crate::Signature;
 use crate::v2::graph::{self, ScanV2Report};
-use crate::v2::sig::{CompactPlane, PixelSource, ShotV2};
-use crate::{Pixel, Signature};
+use crate::v2::sig::{PixelRef, ShotV2};
 use anyhow::Result;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -92,52 +92,6 @@ pub struct Report {
     pub unjoinable: Vec<Ambiguous>,
 }
 
-/// Zero-copy [`PixelSource`] view referencing each `Shot`'s compact pixel plane.
-struct ShotPlane<'a>(&'a CompactPlane);
-
-impl PixelSource for ShotPlane<'_> {
-    #[inline]
-    fn src_width(&self) -> usize {
-        self.0.src_width()
-    }
-    #[inline]
-    fn src_height(&self) -> usize {
-        self.0.src_height()
-    }
-    #[inline]
-    fn px_approx(&self, y: usize, x: usize) -> Pixel {
-        self.0.px_approx(y, x)
-    }
-    #[inline]
-    fn px_max_diff(&self, ay: usize, ax: usize, other: &Self, by: usize, bx: usize) -> i32 {
-        self.0.px_max_diff(ay, ax, other.0, by, bx)
-    }
-    #[inline]
-    fn px_luma(&self, y: usize, x: usize) -> i32 {
-        self.0.px_luma(y, x)
-    }
-    #[inline]
-    fn px_edge_code(&self, y: usize, x: usize, lag: usize, crisp: bool) -> u8 {
-        self.0.px_edge_code(y, x, lag, crisp)
-    }
-    #[inline]
-    fn row_exact_eq(&self, y: usize, other: &Self, oy: usize) -> bool {
-        self.0.row_exact_eq(y, other.0, oy)
-    }
-    #[inline]
-    fn row_lex_cmp(&self, y: usize, other: &Self, oy: usize) -> std::cmp::Ordering {
-        self.0.row_lex_cmp(y, other.0, oy)
-    }
-    #[inline]
-    fn raw_row(&self, y: usize) -> Option<&[Pixel]> {
-        self.0.raw_row(y)
-    }
-    #[inline]
-    fn compact_plane(&self) -> Option<&CompactPlane> {
-        self.0.compact_plane()
-    }
-}
-
 fn convert_report(rep: ScanV2Report) -> Report {
     let map_join = |j: graph::ScanV2Join| Join {
         from: j.from,
@@ -192,19 +146,27 @@ fn convert_report(rep: ScanV2Report) -> Report {
     }
 }
 
+fn run_scan(shots: &[Shot], floor: usize, want_parts: bool) -> Result<Report> {
+    let names: Vec<String> = shots.iter().map(|s| s.name.clone()).collect();
+    let v2_shots: Vec<ShotV2> = shots.iter().map(|s| s.signature.0.shot.clone()).collect();
+    let planes: Vec<PixelRef<'_>> = shots
+        .iter()
+        .map(|s| PixelRef::Compact(&s.signature.0.plane))
+        .collect();
+    let rep = if want_parts {
+        graph::parts_v2(&names, &v2_shots, &planes, floor.max(3))?
+    } else {
+        graph::scan_v2(&names, &v2_shots, &planes, floor)?
+    };
+    Ok(convert_report(rep))
+}
+
 /// Groups `shots` by visual content (`JOIN_FLOOR = 12`).
 ///
 /// # Errors
 /// Returns an error if internal planning encounters an arithmetic violation.
 pub fn scan(shots: &[Shot]) -> Result<Report> {
-    let names: Vec<String> = shots.iter().map(|s| s.name.clone()).collect();
-    let v2_shots: Vec<ShotV2> = shots.iter().map(|s| s.signature.0.shot.clone()).collect();
-    let planes: Vec<ShotPlane<'_>> = shots
-        .iter()
-        .map(|s| ShotPlane(&s.signature.0.plane))
-        .collect();
-    let rep = graph::scan_v2(&names, &v2_shots, &planes, JOIN_FLOOR)?;
-    Ok(convert_report(rep))
+    run_scan(shots, JOIN_FLOOR, false)
 }
 
 /// Finds disjoint, individually stitchable parts of a selection (`--parts` / `--stitch`).
@@ -212,14 +174,7 @@ pub fn scan(shots: &[Shot]) -> Result<Report> {
 /// # Errors
 /// Returns an error if internal planning encounters an arithmetic violation.
 pub fn parts(shots: &[Shot], floor: usize) -> Result<Report> {
-    let names: Vec<String> = shots.iter().map(|s| s.name.clone()).collect();
-    let v2_shots: Vec<ShotV2> = shots.iter().map(|s| s.signature.0.shot.clone()).collect();
-    let planes: Vec<ShotPlane<'_>> = shots
-        .iter()
-        .map(|s| ShotPlane(&s.signature.0.plane))
-        .collect();
-    let rep = graph::parts_v2(&names, &v2_shots, &planes, floor.max(3))?;
-    Ok(convert_report(rep))
+    run_scan(shots, floor, true)
 }
 
 /// A folder's PNGs as signatures, and what was skipped.

@@ -17,7 +17,7 @@ pub use graph::{
     ScanV2Group, ScanV2Report, V2Join, V2Plan, parts_v2, plan_v2, plan_v2_src, scan_v2,
 };
 pub use hough::{Peak, PeakSet, propose_folder_pairs, propose_pair};
-pub use sig::{Anchor64, CompactPlane, PixelSource, ShotBundle, ShotV2, StepRow};
+pub use sig::{Anchor64, CompactPlane, PixelRef, PixelSource, ShotBundle, ShotV2, StepRow};
 pub use verify::{
     BodyRegion, CellBox, VerifyResult, choose_clean_donor, verify_overlap, verify_overlap_src,
 };

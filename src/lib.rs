@@ -174,17 +174,7 @@ pub fn plan(frames: &[Frame]) -> Result<Plan> {
 /// times their pixels bounds the background a staircase of sideways shifts
 /// can add; and a canvas over [`png_io::MAX_PIXELS`] could not be read again.
 fn canvas_size(width: usize, height: usize, placed: usize) -> Result<usize> {
-    let size = width.saturating_mul(height);
-    ensure!(
-        size <= png_io::MAX_PIXELS,
-        "canvas {width}x{height} is over the limit of {} pixels",
-        png_io::MAX_PIXELS
-    );
-    ensure!(
-        size <= placed.saturating_mul(4),
-        "canvas {width}x{height} is over 4 times the {placed} pixels placed on it"
-    );
-    Ok(size)
+    v2::compose_plan::check_canvas_budget(width, height, placed)
 }
 
 /// Renders the final stitched canvas from `frames` and `plan`.

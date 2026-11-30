@@ -2,7 +2,7 @@
 //! uniqueness-weighted MDL scorer, and 2-shot clean donor tiebreaker.
 #![allow(clippy::similar_names)]
 
-use crate::v2::sig::{CompactPlane, PixelSource, edge_code, luma, max_rgb_diff, mix64};
+use crate::v2::sig::{CompactPlane, PixelRef, PixelSource, edge_code, luma, max_rgb_diff, mix64};
 use crate::{Frame, Pixel};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -104,9 +104,9 @@ pub fn grid_dims_for_body(body: BodyRegion, crisp: bool) -> (usize, usize, usize
     (bh.div_ceil(cell_h), bw.div_ceil(cell_w), cell_h, cell_w)
 }
 
-struct RowClassifyCtx<'a, P: PixelSource> {
-    upper: &'a P,
-    lower: &'a P,
+struct RowClassifyCtx<'a> {
+    upper: PixelRef<'a>,
+    lower: PixelRef<'a>,
     dy: usize,
     ax0: usize,
     bx0: usize,
@@ -145,7 +145,7 @@ impl BandScratch {
     clippy::too_many_lines
 )]
 fn classify_cell_band_compact(
-    ctx: &RowClassifyCtx<'_, impl PixelSource>,
+    ctx: &RowClassifyCtx<'_>,
     cu: &CompactPlane,
     cl: &CompactPlane,
     r_start: usize,
@@ -317,14 +317,64 @@ fn classify_cell_band_compact(
     }
 }
 
+#[cold]
+fn crisp_row_has_matched_texture(ctx: &RowClassifyCtx<'_>, y: usize, fm_r: &[bool]) -> bool {
+    let bw = ctx.body.x1 - ctx.body.x0;
+    let mut matched_first: Option<Pixel> = None;
+    let mut observe = |px: Pixel| -> bool {
+        match matched_first {
+            None => {
+                matched_first = Some(px);
+                false
+            }
+            Some(first) => first != px,
+        }
+    };
+    if let (Some(ru_full), Some(rl_full)) = (ctx.upper.raw_row(ctx.dy + y), ctx.lower.raw_row(y)) {
+        let ru = &ru_full[ctx.ax0 + ctx.body.x0..ctx.ax0 + ctx.body.x1];
+        let rl = &rl_full[ctx.bx0 + ctx.body.x0..ctx.bx0 + ctx.body.x1];
+        for (c, &masked) in fm_r.iter().enumerate() {
+            if masked {
+                continue;
+            }
+            let x_start = c * ctx.cell_w;
+            let x_end = (x_start + ctx.cell_w).min(bw);
+            for x in x_start..x_end {
+                let pu = ru[x];
+                if pu == rl[x] && observe(pu) {
+                    return true;
+                }
+            }
+        }
+    } else {
+        for (c, &masked) in fm_r.iter().enumerate() {
+            if masked {
+                continue;
+            }
+            let x_start = c * ctx.cell_w;
+            let x_end = (x_start + ctx.cell_w).min(bw);
+            for x in x_start..x_end {
+                let ux = ctx.ax0 + ctx.body.x0 + x;
+                let lx = ctx.bx0 + ctx.body.x0 + x;
+                if ctx.upper.px_max_diff(ctx.dy + y, ux, &ctx.lower, y, lx) == 0
+                    && observe(ctx.upper.px_approx(ctx.dy + y, ux))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::needless_range_loop,
     clippy::too_many_arguments,
     clippy::too_many_lines
 )]
-fn classify_cell_band<P: PixelSource>(
-    ctx: &RowClassifyCtx<'_, P>,
+fn classify_cell_band(
+    ctx: &RowClassifyCtx<'_>,
     r_start: usize,
     r_end: usize,
     floating_mask: &[bool],
@@ -503,7 +553,7 @@ fn classify_cell_band<P: PixelSource>(
                     for x in x_start..x_end {
                         let ux = ctx.ax0 + body.x0 + x;
                         let lx = ctx.bx0 + body.x0 + x;
-                        let md = ctx.upper.px_max_diff(ctx.dy + y, ux, ctx.lower, y, lx);
+                        let md = ctx.upper.px_max_diff(ctx.dy + y, ux, &ctx.lower, y, lx);
                         if md > max_diff[c] {
                             max_diff[c] = md;
                         }
@@ -539,9 +589,9 @@ fn classify_cell_band<P: PixelSource>(
                         if let Some(ny) = nb_y {
                             let v_act =
                                 ctx.upper
-                                    .px_max_diff(ctx.dy + y, ux, ctx.upper, ctx.dy + ny, ux)
+                                    .px_max_diff(ctx.dy + y, ux, &ctx.upper, ctx.dy + ny, ux)
                                     > vert_thresh
-                                    || ctx.lower.px_max_diff(y, lx, ctx.lower, ny, lx)
+                                    || ctx.lower.px_max_diff(y, lx, &ctx.lower, ny, lx)
                                         > vert_thresh;
                             if v_act {
                                 edge_y[c] = true;
@@ -564,6 +614,7 @@ fn classify_cell_band<P: PixelSource>(
             }
         }
 
+        let row_has_matched_texture = crisp && crisp_row_has_matched_texture(ctx, y0, fm_r);
         for c in 0..grid_cols {
             if fm_r[c] {
                 row_states[c] = CellState::Chrome;
@@ -572,8 +623,11 @@ fn classify_cell_band<P: PixelSource>(
             let x_start = c * ctx.cell_w;
             let x_end = (x_start + ctx.cell_w).min(bw);
             let cell_px = cell_h_actual * (x_end - x_start);
-            let is_info =
-                ((crisp || edge_x[c]) && edge_y[c]) || max_diff[c] > if crisp { 0 } else { 12 };
+            let is_info = if crisp {
+                (row_has_matched_texture && edge_y[c]) || max_diff[c] > 0
+            } else {
+                (edge_x[c] && edge_y[c]) || max_diff[c] > 12
+            };
             row_sigs[c] = (cell_hash[c] >> 32) as u32;
             if !is_info {
                 row_states[c] = CellState::Flat;
@@ -590,9 +644,9 @@ fn classify_cell_band<P: PixelSource>(
 /// and stride-8 columns). Returns `false` if >= 24 informative pixels were sampled and fewer
 /// than `min_pct`% match.
 #[must_use]
-pub(crate) fn coarse_body_match_ratio_ok_src<P: PixelSource>(
-    upper: &P,
-    lower: &P,
+pub(crate) fn coarse_body_match_ratio_ok_src(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
     dy: usize,
     dx: i32,
     body: BodyRegion,
@@ -654,10 +708,10 @@ pub(crate) fn coarse_body_match_ratio_ok_src<P: PixelSource>(
         } else {
             for x in (core_x0..core_x1).step_by(8) {
                 let rx = x.saturating_sub(4);
-                let px_diff = upper.px_max_diff(dy + y, ax0 + x, lower, y, bx0 + x);
+                let px_diff = upper.px_max_diff(dy + y, ax0 + x, &lower, y, bx0 + x);
                 let is_info = px_diff > 12
-                    || upper.px_max_diff(dy + y, ax0 + x, upper, dy + y, ax0 + rx) > 12
-                    || lower.px_max_diff(y, bx0 + x, lower, y, bx0 + rx) > 12;
+                    || upper.px_max_diff(dy + y, ax0 + x, &upper, dy + y, ax0 + rx) > 12
+                    || lower.px_max_diff(y, bx0 + x, &lower, y, bx0 + rx) > 12;
                 if is_info {
                     info_px += 1;
                     if px_diff <= 2 {
@@ -687,13 +741,7 @@ pub fn verify_overlap(
 }
 
 #[inline]
-fn cell_has_win_edge_src<P: PixelSource>(
-    src: &P,
-    y0: usize,
-    y1: usize,
-    x0: usize,
-    x1: usize,
-) -> bool {
+fn cell_has_win_edge_src(src: PixelRef<'_>, y0: usize, y1: usize, x0: usize, x1: usize) -> bool {
     if let Some(cp) = src.compact_plane() {
         let sx0 = x0.max(4);
         if (y0..y1).any(|y| cp.span_has_edge(y, sx0, x1)) {
@@ -716,7 +764,7 @@ fn cell_has_win_edge_src<P: PixelSource>(
             continue;
         }
         for x in (x0..x1).step_by(2) {
-            if src.px_max_diff(y, x, src, y - 1, x) > 12 {
+            if src.px_max_diff(y, x, &src, y - 1, x) > 12 {
                 return true;
             }
         }
@@ -725,26 +773,26 @@ fn cell_has_win_edge_src<P: PixelSource>(
 }
 
 #[inline]
-fn px_eq_cell<P: PixelSource>(
-    a: &P,
+fn px_eq_cell(
+    a: PixelRef<'_>,
     ay: usize,
     ax: usize,
-    b: &P,
+    b: PixelRef<'_>,
     by: usize,
     bx: usize,
     cp: Option<(&CompactPlane, &CompactPlane)>,
 ) -> bool {
     match cp {
         Some((ca, cb)) => ca.compact_max_diff(ay, ax, cb, by, bx) <= 2,
-        None => a.px_max_diff(ay, ax, b, by, bx) <= 2,
+        None => a.px_max_diff(ay, ax, &b, by, bx) <= 2,
     }
 }
 
 /// Checks if a horizontal border or bar spans across both outer 10% wings and >= 85% of width.
 #[allow(clippy::too_many_arguments)]
-fn has_full_width_band_boundary<P: PixelSource>(
-    upper: &P,
-    lower: &P,
+fn has_full_width_band_boundary(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
     dy: usize,
     ax0: usize,
     bx0: usize,
@@ -775,16 +823,16 @@ fn has_full_width_band_boundary<P: PixelSource>(
     };
     let step_x = (bw / 32).max(1);
 
-    let check_side = |src: &P, y_base: usize, x_base: usize| -> bool {
+    let check_side = |src: PixelRef<'_>, y_base: usize, x_base: usize| -> bool {
         for y_rel in py0..py1 {
             let y = y_base + y_rel;
             let ry = y_base + ref_y;
-            let left_bar = src.px_max_diff(y, x_base + left_x, src, ry, x_base + left_x) > 8
+            let left_bar = src.px_max_diff(y, x_base + left_x, &src, ry, x_base + left_x) > 8
                 || (y_rel + 1 < py1
-                    && src.px_max_diff(y, x_base + left_x, src, y + 1, x_base + left_x) > 8);
-            let right_bar = src.px_max_diff(y, x_base + right_x, src, ry, x_base + right_x) > 8
+                    && src.px_max_diff(y, x_base + left_x, &src, y + 1, x_base + left_x) > 8);
+            let right_bar = src.px_max_diff(y, x_base + right_x, &src, ry, x_base + right_x) > 8
                 || (y_rel + 1 < py1
-                    && src.px_max_diff(y, x_base + right_x, src, y + 1, x_base + right_x) > 8);
+                    && src.px_max_diff(y, x_base + right_x, &src, y + 1, x_base + right_x) > 8);
             if !left_bar || !right_bar {
                 continue;
             }
@@ -792,9 +840,9 @@ fn has_full_width_band_boundary<P: PixelSource>(
             let mut tot = 0usize;
             for x_rel in (body.x0..body.x1).step_by(step_x) {
                 tot += 1;
-                if src.px_max_diff(y, x_base + x_rel, src, ry, x_base + x_rel) > 8
+                if src.px_max_diff(y, x_base + x_rel, &src, ry, x_base + x_rel) > 8
                     || (y_rel + 1 < py1
-                        && src.px_max_diff(y, x_base + x_rel, src, y + 1, x_base + x_rel) > 8)
+                        && src.px_max_diff(y, x_base + x_rel, &src, y + 1, x_base + x_rel) > 8)
                 {
                     hit += 1;
                 }
@@ -810,9 +858,9 @@ fn has_full_width_band_boundary<P: PixelSource>(
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn apply_win_chrome_attribution<P: PixelSource>(
-    upper: &P,
-    lower: &P,
+fn apply_win_chrome_attribution(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
     dy: usize,
     ax0: usize,
     bx0: usize,
@@ -843,6 +891,36 @@ fn apply_win_chrome_attribution<P: PixelSource>(
         return (Vec::new(), 0, 0);
     };
 
+    let cell_win_eq =
+        |yu0: usize, xu0: usize, yl0: usize, xl0: usize, h: usize, w: usize| -> bool {
+            for (dy_c, dx_c) in [(0, 0), (h - 1, w - 1)] {
+                if !px_eq_cell(
+                    upper,
+                    yu0 + dy_c,
+                    xu0 + dx_c,
+                    lower,
+                    yl0 + dy_c,
+                    xl0 + dx_c,
+                    cp,
+                ) {
+                    return false;
+                }
+            }
+            (0..h).all(|dy_c| {
+                (0..w).all(|dx_c| {
+                    px_eq_cell(
+                        upper,
+                        yu0 + dy_c,
+                        xu0 + dx_c,
+                        lower,
+                        yl0 + dy_c,
+                        xl0 + dx_c,
+                        cp,
+                    )
+                })
+            })
+        };
+
     for r in 0..grid_rows {
         let y0 = body.y0 + r * cell_h;
         let y1 = (y0 + cell_h).min(body.y1);
@@ -853,6 +931,8 @@ fn apply_win_chrome_attribution<P: PixelSource>(
             }
             let x0 = body.x0 + c * cell_w;
             let x1 = (x0 + cell_w).min(body.x1);
+            let ch = y1 - y0;
+            let cw = x1 - x0;
 
             // 1) Try LowerWinChrome: lower(y, xl) == upper(y + wy, xl + wx)
             let lo_in_bounds = i32::try_from(y0).is_ok_and(|y0i| {
@@ -867,38 +947,11 @@ fn apply_win_chrome_attribution<P: PixelSource>(
                 })
             });
             if lo_in_bounds {
-                let mut ok = true;
-                for (cy, cx) in [(y0, x0), (y1 - 1, x1 - 1)] {
-                    let xl = bx0 + cx;
-                    let yu = usize::try_from(i32::try_from(cy).unwrap_or(0) + wy).unwrap_or(0);
-                    let xu = usize::try_from(i32::try_from(xl).unwrap_or(0) + wx).unwrap_or(0);
-                    if !px_eq_cell(upper, yu, xu, lower, cy, xl, cp) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    'lo_full: for y in y0..y1 {
-                        let yu = usize::try_from(i32::try_from(y).unwrap_or(0) + wy).unwrap_or(0);
-                        for x in x0..x1 {
-                            let xl = bx0 + x;
-                            let xu =
-                                usize::try_from(i32::try_from(xl).unwrap_or(0) + wx).unwrap_or(0);
-                            if !px_eq_cell(upper, yu, xu, lower, y, xl, cp) {
-                                ok = false;
-                                break 'lo_full;
-                            }
-                        }
-                    }
-                }
-                if ok {
-                    let yu0 = usize::try_from(i32::try_from(y0).unwrap_or(0) + wy).unwrap_or(0);
-                    let yu1 = yu0 + (y1 - y0);
-                    let xu0 =
-                        usize::try_from(i32::try_from(bx0 + x0).unwrap_or(0) + wx).unwrap_or(0);
-                    let xu1 = xu0 + (x1 - x0);
+                let yu0 = usize::try_from(i32::try_from(y0).unwrap_or(0) + wy).unwrap_or(0);
+                let xu0 = usize::try_from(i32::try_from(bx0 + x0).unwrap_or(0) + wx).unwrap_or(0);
+                if cell_win_eq(yu0, xu0, y0, bx0 + x0, ch, cw) {
                     let has_e = cell_has_win_edge_src(lower, y0, y1, bx0 + x0, bx0 + x1)
-                        || cell_has_win_edge_src(upper, yu0, yu1, xu0, xu1);
+                        || cell_has_win_edge_src(upper, yu0, yu0 + ch, xu0, xu0 + cw);
                     win_lower_ok[idx] = true;
                     win_lower_edge[idx] = has_e;
                     win_top_anchored[idx] = true;
@@ -919,51 +972,23 @@ fn apply_win_chrome_attribution<P: PixelSource>(
             if x_in_bounds {
                 let top_shift = -isize::try_from(wy).unwrap_or(0);
                 let bot_shift = fh_l_i - fh_u_i;
+                let xu0 = ax0 + x0;
+                let xl0 = usize::try_from(i32::try_from(xu0).unwrap_or(0) - wx).unwrap_or(0);
                 for y_shift in [top_shift, bot_shift] {
                     let yu0 = dy + y0;
-                    let yu1 = dy + y1;
-                    let yl0_ok = isize::try_from(yu0)
+                    let Some(yl0) = isize::try_from(yu0)
                         .ok()
                         .and_then(|v| usize::try_from(v + y_shift).ok())
-                        .filter(|&v| v + (y1 - y0) <= fh_l);
-                    let Some(yl0) = yl0_ok else {
+                        .filter(|&v| v + ch <= fh_l)
+                    else {
                         continue;
                     };
-                    let mut ok = true;
-                    for (cy, cx) in [(y0, x0), (y1 - 1, x1 - 1)] {
-                        let yu = dy + cy;
-                        let xu = ax0 + cx;
-                        let yl = yl0 + (cy - y0);
-                        let xl = usize::try_from(i32::try_from(xu).unwrap_or(0) - wx).unwrap_or(0);
-                        if !px_eq_cell(upper, yu, xu, lower, yl, xl, cp) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok {
-                        'up_full: for y in y0..y1 {
-                            let yu = dy + y;
-                            let yl = yl0 + (y - y0);
-                            for x in x0..x1 {
-                                let xu = ax0 + x;
-                                let xl = usize::try_from(i32::try_from(xu).unwrap_or(0) - wx)
-                                    .unwrap_or(0);
-                                if !px_eq_cell(upper, yu, xu, lower, yl, xl, cp) {
-                                    ok = false;
-                                    break 'up_full;
-                                }
-                            }
-                        }
-                    }
-                    if ok {
-                        let xl0 =
-                            usize::try_from(i32::try_from(ax0 + x0).unwrap_or(0) - wx).unwrap_or(0);
-                        let xl1 = xl0 + (x1 - x0);
+                    if cell_win_eq(yu0, xu0, yl0, xl0, ch, cw) {
                         win_upper_ok[idx] = true;
                         win_top_anchored[idx] |= y_shift == top_shift;
                         win_upper_edge[idx] =
-                            cell_has_win_edge_src(upper, yu0, yu1, ax0 + x0, ax0 + x1)
-                                || cell_has_win_edge_src(lower, yl0, yl0 + (y1 - y0), xl0, xl1);
+                            cell_has_win_edge_src(upper, yu0, yu0 + ch, xu0, xu0 + cw)
+                                || cell_has_win_edge_src(lower, yl0, yl0 + ch, xl0, xl0 + cw);
                         break;
                     }
                 }
@@ -1081,14 +1106,12 @@ fn apply_win_chrome_attribution<P: PixelSource>(
             }
         }
 
-        // Left closure from edge 0 to rightmost seed in 0..third if intermediate cols lack Match.
-        let mut left_edge_sum = 0usize;
-        if let Some(max_c) = (0..third).rfind(|&c| seed_col[c]) {
+        let mut close_span = |range: std::ops::Range<usize>| -> usize {
             let mut clean_span = true;
             let mut sum_wc = 0usize;
             let mut sum_wc_edge = 0usize;
             let mut sum_diff = 0usize;
-            for c in 0..=max_c {
+            for c in range.clone() {
                 let (wc, wc_edge, bm, diff_c, _, _) = col_stats(c, states);
                 if (bm > 0 && wc <= bm * 3) || diff_c > wc.max(2) * 2 {
                     clean_span = false;
@@ -1099,33 +1122,19 @@ fn apply_win_chrome_attribution<P: PixelSource>(
                 sum_diff += diff_c;
             }
             if clean_span && sum_wc_edge >= 6 && sum_wc >= sum_diff * 2 {
-                sidebar_col[..=max_c].fill(true);
-                left_edge_sum = sum_wc_edge;
+                sidebar_col[range].fill(true);
+                sum_wc_edge
+            } else {
+                0
             }
-        }
+        };
 
-        // Right closure from leftmost seed in (grid_cols - third)..grid_cols to edge grid_cols - 1.
-        let mut right_edge_sum = 0usize;
-        if let Some(min_c) = ((grid_cols - third)..grid_cols).find(|&c| seed_col[c]) {
-            let mut clean_span = true;
-            let mut sum_wc = 0usize;
-            let mut sum_wc_edge = 0usize;
-            let mut sum_diff = 0usize;
-            for c in min_c..grid_cols {
-                let (wc, wc_edge, bm, diff_c, _, _) = col_stats(c, states);
-                if (bm > 0 && wc <= bm * 3) || diff_c > wc.max(2) * 2 {
-                    clean_span = false;
-                    break;
-                }
-                sum_wc += wc;
-                sum_wc_edge += wc_edge;
-                sum_diff += diff_c;
-            }
-            if clean_span && sum_wc_edge >= 6 && sum_wc >= sum_diff * 2 {
-                sidebar_col[min_c..grid_cols].fill(true);
-                right_edge_sum = sum_wc_edge;
-            }
-        }
+        let left_edge_sum = (0..third)
+            .rfind(|&c| seed_col[c])
+            .map_or(0, |max_c| close_span(0..max_c + 1));
+        let right_edge_sum = ((grid_cols - third)..grid_cols)
+            .find(|&c| seed_col[c])
+            .map_or(0, |min_c| close_span(min_c..grid_cols));
 
         // Combined left+right sidebars must not swallow > 55% of width.
         let left_span = (0..grid_cols).take_while(|&c| sidebar_col[c]).count();
@@ -1295,8 +1304,8 @@ pub fn verify_overlap_src<P: PixelSource>(
     min_rows: usize,
 ) -> Option<VerifyResult> {
     verify_overlap_with_ctx_src(
-        upper,
-        lower,
+        upper.as_pixel_ref(),
+        lower.as_pixel_ref(),
         dy,
         dx,
         body,
@@ -1308,9 +1317,9 @@ pub fn verify_overlap_src<P: PixelSource>(
 
 #[must_use]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(crate) fn verify_overlap_with_ctx_src<P: PixelSource>(
-    upper: &P,
-    lower: &P,
+pub(crate) fn verify_overlap_with_ctx_src(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
     dy: usize,
     dx: i32,
     body: BodyRegion,
@@ -1509,43 +1518,31 @@ pub(crate) fn verify_overlap_with_ctx_src<P: PixelSource>(
     let mut excised = vec![false; total_cells];
 
     if !crisp && grid_cols >= 6 {
-        let mut left_diffs = Vec::new();
-        for r in 0..grid_rows {
-            if states[r * grid_cols] == CellState::Diff
-                || states[r * grid_cols + 1] == CellState::Diff
+        for (c0, c1, guard, flag) in [
+            (0usize, 1usize, 2usize, &mut scrollbar_left),
+            (
+                grid_cols - 1,
+                grid_cols - 2,
+                grid_cols - 3,
+                &mut scrollbar_right,
+            ),
+        ] {
+            let diffs: Vec<usize> = (0..grid_rows)
+                .filter(|&r| {
+                    states[r * grid_cols + c0] == CellState::Diff
+                        || states[r * grid_cols + c1] == CellState::Diff
+                })
+                .collect();
+            if diffs.len() >= 2
+                && diffs
+                    .iter()
+                    .all(|&r| states[r * grid_cols + guard] != CellState::Diff)
             {
-                left_diffs.push(r);
-            }
-        }
-        if left_diffs.len() >= 2
-            && left_diffs
-                .iter()
-                .all(|&r| states[r * grid_cols + 2] != CellState::Diff)
-        {
-            scrollbar_left = true;
-            for r in left_diffs {
-                excised[r * grid_cols] = true;
-                excised[r * grid_cols + 1] = true;
-            }
-        }
-
-        let mut right_diffs = Vec::new();
-        for r in 0..grid_rows {
-            if states[r * grid_cols + (grid_cols - 1)] == CellState::Diff
-                || states[r * grid_cols + (grid_cols - 2)] == CellState::Diff
-            {
-                right_diffs.push(r);
-            }
-        }
-        if right_diffs.len() >= 2
-            && right_diffs
-                .iter()
-                .all(|&r| states[r * grid_cols + (grid_cols - 3)] != CellState::Diff)
-        {
-            scrollbar_right = true;
-            for r in right_diffs {
-                excised[r * grid_cols + (grid_cols - 1)] = true;
-                excised[r * grid_cols + (grid_cols - 2)] = true;
+                *flag = true;
+                for r in diffs {
+                    excised[r * grid_cols + c0] = true;
+                    excised[r * grid_cols + c1] = true;
+                }
             }
         }
     }
@@ -1931,7 +1928,7 @@ pub(crate) fn verify_overlap_with_ctx_src<P: PixelSource>(
                 exc_cnt * 2 < grid_rows
             })
             .collect();
-        let hash_row = |src: &P, y: usize, x0: usize| -> u64 {
+        let hash_row = |src: PixelRef<'_>, y: usize, x0: usize| -> u64 {
             let mut h = 0x9e37_79b9_7f4a_7c15u64;
             if let Some(row) = src.raw_row(y) {
                 for (x, &px) in row[x0..x0 + bw].iter().enumerate() {
@@ -2010,7 +2007,8 @@ pub(crate) fn verify_overlap_with_ctx_src<P: PixelSource>(
                         Some(fs) if fs != sig => has_two_sigs = true,
                         _ => {}
                     }
-                    let shot_wt = if let Some((uf, uc, lf, lc)) = ctx.shot_freqs
+                    let shot_wt = if !crisp
+                        && let Some((uf, uc, lf, lc)) = ctx.shot_freqs
                         && uc > 0
                         && lc > 0
                     {
@@ -2159,6 +2157,16 @@ pub fn choose_clean_donor_src<P: PixelSource>(
     dx: i32,
     box_px: (usize, usize, usize, usize),
 ) -> bool {
+    choose_clean_donor_ref(upper.as_pixel_ref(), lower.as_pixel_ref(), dy, dx, box_px)
+}
+
+pub(crate) fn choose_clean_donor_ref(
+    upper: PixelRef<'_>,
+    lower: PixelRef<'_>,
+    dy: usize,
+    dx: i32,
+    box_px: (usize, usize, usize, usize),
+) -> bool {
     let Ok(ax0) = usize::try_from(dx.max(0)) else {
         return false;
     };
@@ -2240,8 +2248,12 @@ pub fn choose_clean_donor_src<P: PixelSource>(
 /// Checks whether two same-size frames are near-duplicates (>= 90% of informative rows
 /// identical at the same height `(dy=0, dx=0)`).
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn is_near_duplicate_src<P: PixelSource>(a: &P, b: &P) -> bool {
+    is_near_duplicate_ref(a.as_pixel_ref(), b.as_pixel_ref())
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn is_near_duplicate_ref(a: PixelRef<'_>, b: PixelRef<'_>) -> bool {
     let w = a.src_width();
     let h = a.src_height();
     if w != b.src_width() || h != b.src_height() || w < 2 || h == 0 {
@@ -2320,7 +2332,7 @@ pub fn is_near_duplicate_src<P: PixelSource>(a: &P, b: &P) -> bool {
                     if ub && x >= lag && b.px_edge_code(y, x, lag, w < 32) != 0 {
                         ub = false;
                     }
-                    if a.px_max_diff(y, x, b, y, x) > diff_thresh {
+                    if a.px_max_diff(y, x, &b, y, x) > diff_thresh {
                         rd = true;
                     }
                     h_a = mix64(h_a ^ u64::from(u32::from_le_bytes(a.px_approx(y, x))));
@@ -2382,12 +2394,28 @@ pub fn check_containment_src<P: PixelSource>(
     dx: usize,
     floor_rows: usize,
 ) -> Option<(usize, usize)> {
+    check_containment_ref(
+        outer.as_pixel_ref(),
+        inner.as_pixel_ref(),
+        dy,
+        dx,
+        floor_rows,
+    )
+}
+
+pub(crate) fn check_containment_ref(
+    outer: PixelRef<'_>,
+    inner: PixelRef<'_>,
+    dy: usize,
+    dx: usize,
+    floor_rows: usize,
+) -> Option<(usize, usize)> {
     let dx_i32 = i32::try_from(dx).ok()?;
     let (ow, iw) = (outer.src_width(), inner.src_width());
     if dx + iw > ow {
         return None;
     }
-    check_containment_pct_src(outer, inner, dy, dx_i32, floor_rows, 95)
+    check_containment_pct_ref(outer, inner, dy, dx_i32, floor_rows, 95)
 }
 
 /// Checks containment/possible-containment over an overlap at `(dy, dx: i32)` (possibly
@@ -2396,6 +2424,24 @@ pub fn check_containment_src<P: PixelSource>(
 pub fn check_containment_pct_src<P: PixelSource>(
     outer: &P,
     inner: &P,
+    dy: usize,
+    dx: i32,
+    floor_rows: usize,
+    min_pct: usize,
+) -> Option<(usize, usize)> {
+    check_containment_pct_ref(
+        outer.as_pixel_ref(),
+        inner.as_pixel_ref(),
+        dy,
+        dx,
+        floor_rows,
+        min_pct,
+    )
+}
+
+pub(crate) fn check_containment_pct_ref(
+    outer: PixelRef<'_>,
+    inner: PixelRef<'_>,
     dy: usize,
     dx: i32,
     floor_rows: usize,
@@ -2441,7 +2487,7 @@ pub fn check_containment_pct_src<P: PixelSource>(
                 if x >= lag && inner.px_edge_code(y, ix0 + x, lag, crisp) != 0 {
                     row_info = true;
                 }
-                if outer.px_max_diff(dy + y, ox0 + x, inner, y, ix0 + x) > diff_thresh {
+                if outer.px_max_diff(dy + y, ox0 + x, &inner, y, ix0 + x) > diff_thresh {
                     row_diff = true;
                     if row_info {
                         break;
