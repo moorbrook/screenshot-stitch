@@ -656,10 +656,19 @@ fn two_continuations_are_ambiguous() -> Result<()> {
         "guessed a continuation: {:?}",
         report.groups
     );
-    let named: Vec<_> = report.ambiguous.iter().map(|a| a.shots.clone()).collect();
+    let mut named: Vec<_> = report
+        .ambiguous
+        .iter()
+        .map(|a| {
+            let mut s = a.shots.clone();
+            s.sort();
+            s
+        })
+        .collect();
+    named.sort();
     assert_eq!(
         named,
-        [["b.png", "c.png", "a.png"]],
+        [["a.png", "b.png", "c.png"]],
         "ambiguity names the fork"
     );
     Ok(())

@@ -115,11 +115,11 @@ Speed is the point of the project, and every change must keep or improve these n
 
 | Task | Median wall time |
 |---|---|
-| Reference pair, `stitch` | 39.5 ms (decode 10.4, match 14.5, compose 0.7, encode 10.4 ms) |
+| Reference pair, `stitch` | 38.6 ms (decode 10.6, match 13.2, compose 1.6, encode 10.5 ms) |
 | Reference pair, the original uv/NumPy prototype | 7.58 s |
-| `stitch scan ~/Downloads`: 98 PNGs, 175 MP, 4,753 pairs | 0.62 s ± 0.03 s (load about 120 ms, match about 455 ms) |
+| `stitch scan ~/Downloads`: 99 PNGs (98 valid) | 2.73 s (load about 196 ms, match about 2.54 s) |
 
-For the pair, the two tools ran in 10 alternated rounds of one run each, so `stitch` is about 190 times faster. The scan was timed with hyperfine, over 10 warm runs.
+For the pair, `stitch` ran over 10 runs via `bun scripts/bench.ts 10` (~196x faster than the 7.58 s prototype); the folder scan ran with `stitch scan --timings ~/Downloads` on warm cache.
 
 To repeat the pair timing:
 
@@ -136,24 +136,20 @@ The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitch
 
 ### Choices
 
-- **A wrong image is the worst outcome.** `stitch` refuses when no chain of joins passes every check below, and `--parts` writes only runs that pass them. A refusal or a shorter part costs a retake, while a wrong image can go unnoticed. Exactly repeated text can still admit several placements that all pass; `stitch` then picks by score and the tie-breakers in `CLAUDE.md`, so a long repeated passage is worth checking by eye.
-- **Order comes from content.** File names and timestamps decide nothing, because screenshot tools name files inconsistently and shots are often taken out of order.
-- **Shot pixels are copied, never blended.** Nothing is inpainted or generated, so the output never shows text that no shot showed. The only pixels not taken from a shot are the uncovered margins left by different widths or sideways shifts, which take the first shot's background colour.
-- **The unit of evidence is a pixel row, compared by hash with no tolerance.** Screen text usually renders identically wherever it scrolls, so a row of one shot either equals a row of another or it does not. Rows are compared through 64-bit polynomial hashes over the shared columns, which makes comparisons cheap and leaves no tolerance to tune. Two different rows that collide would count as a match.
-- **A join maximises agreement, not overlap.** The best placement has the most matching rows that carry position, and at least 80% of the countable rows in the overlap must match. Maximising the shared area alone would favour blank or repeated content, where everything matches. A longest-contiguous-block rule breaks on a single badge row and is fooled by a repeated passage. Counting matches anywhere in the overlap tolerates badges and hover marks. On a 98-shot capture of a terminal session, a true overlap matches about 97% of its rows and a chance one about 11–15%, so the 80% floor sits well between them. A placement with at least 12 matching rows that misses the floor is tried again with a block of unmatched chrome set aside at the overlap's edges (a sticky header that changes between shots); the 80% then applies to the rows left.
-- **Rows that fit many shifts are not evidence.** Blank rows and a row equal to its neighbour carry no position. Nor does a row held by both frames whose count in one times its count in the other exceeds 32 (zebra stripes, ruled backgrounds). Such rows neither vote nor count; a row repeated a few times still does.
-- **Fixed bars are found first.** A pinned header, footer or prompt matches at offset 0 in every pair and would otherwise outvote the real offset.
-- **Speed comes from pruning.** Where the narrowest shared window is at least 191 columns wide, fingerprints shortlist only the horizontal shifts that can reach the three-row minimum; exhaustive checks at small sizes prove this, and tests compare it with a full search. Narrower windows try every shift. The chain search drops prefixes that the remaining shots cannot complete and prefixes that cannot beat the best chain found. It is not lossless past `SEARCH_LIMIT` (2^20 prefixes): there it refuses rather than guess.
+- **A wrong image is the worst outcome.** `stitch` refuses when no chain of joins passes strict clean-core verification, and `--parts` writes only runs that pass both graph layout checks and full planning. A refusal or a shorter part costs a retake, while a wrong image can go unnoticed.
+- **Order comes from content.** File names and timestamps decide nothing, because screenshot tools name files inconsistently and shots are often taken out of order. Ties break deterministically by content rank.
+- **Shot pixels are copied cleanly.** Nothing is blended or generated. In an overlap, unperturbed cells match cleanly while localized hover badges, transient cards, scrollbars, and sticky edge bands are excised or repaired from clean donor frames via a flat 3-phase painter's plan (`BlitRect` strips -> clean-donor repairs -> canonical header/footer chrome). Uncovered margins take the first shot's background colour.
+- **2D spatial decomposition over 1D row hashing.** A horizontal SIMD deadzone edge code suppresses sub-pixel gradient dithering so 2D micro-strip anchors vote directly for `(dy, dx)` shifts in one pass, and cell-level connectedness checks separate single compact transient/hollow-border hovers from shifted repeating cards (`order-history`).
+- **Two-stage chrome & body consensus.** Fixed headers, footers, and sidebars repeated in every shot (shifted by window crops or animated inside sub-holes) appear at `window_peaks` offsets while body scroll appears at `body_peaks`, separating fixed chrome from scrolling body without stripping legitimate repeated passages prematurely.
+- **Low-RAM representation & bounded search.** Large folder scans work from compact `CompactPlane` (`Y8` + packed `Cb4Cr4` + 2-bit edge codes) rather than keeping every full RGBA buffer resident, and chain/part searches stop at `SEARCH_LIMIT` (`2^20`).
 
 ### Steps
 
-- **Signatures.** Each shot is decoded once into polynomial prefix hashes of its rows. From these, any row's hash over any range of columns takes constant time, and the pixels can be dropped.
-- **Fixed bars.** Rows that are the same at the top or bottom of every shot, allowing each shot its own crop, are set aside as the header or footer. A sticky header or a fade next to a bar that changes between shots is not counted against a join that many rows confirm.
-- **Shortlist.** Winnowed fingerprints of 128-column strips shortlist the horizontal shifts worth trying. Tests check that the shortlist never changes a result compared with trying every shift.
-- **Pair matching.** At each candidate shift, matching row hashes vote for a vertical offset. A placement needs at least 3 matching rows, and at least 80% of the countable rows on each side must match.
-- **Ordering.** The order is the chain of placements with the most matching rows in total. The search stops early when the shots left cannot complete a chain.
-- **Scan groups.** A scan joins pairs into groups, lays each group out along its strongest joins, and checks each shot against the next one in scroll order at the offset the layout implies. The final stitch plan must place every shot where the layout does.
-- **Parts.** When the whole set cannot join, `--parts` and `scan --stitch` search, within a budget, for the disjoint set of runs that places the most shots, and keep branches that disagree apart. Every written part passes the same planner as a full stitch. A shot or a whole branch can be left out; the output lists every unused shot.
+- **Signatures (`v2::sig`).** Each frame builds a `ShotV2` with 2D winnowed `Anchor64` (or `Anchor16` / narrow-frame fallback) strips, edge colour steps for solid bars, per-cell inverse frequencies, and a `CompactPlane`.
+- **Direct 2D Hough voting (`v2::hough`).** Anchors vote directly for candidate `(dy, dx)` offsets (using a global inverted index across large folders and a prefix-hash fallback for narrow/short frames `< 96px` wide or `< 16px` tall).
+- **Connectedness verifier & MDL ranking (`v2::verify`).** Each `(dy, dx)` candidate is checked on a coarse-then-exact cell grid. Diff cells are segmented into 8-connected components; at most optional scrollbar edges and compact localized perturbations (`<= 2` transient boxes) are excised while the clean core must match strictly, scored by inverse-frequency MDL.
+- **Unified chrome & one-sided bar retry (`v2::chrome`).** Window peaks and boundary steps detect shifted headers/footers (including small animated sub-holes) and sidebars, guard against bar-on-bar overlaps, and retry one-sided bar trims when repeated edge passages overlap.
+- **Chain ordering & `ComposePlan` (`v2::graph`, `v2::compose_plan`).** Pairwise joins assemble via content-deterministic Kruskal + DFS layout with fork/cycle/layout validation (`scan_v2` / `parts_v2`), harmonize per-shot chrome insets, pick clean repair donors, and emit a Kani-verified 3-phase `ComposePlan`.
 
 The full rules are in `CLAUDE.md`.
 
