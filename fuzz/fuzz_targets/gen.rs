@@ -213,13 +213,30 @@ fn shared_strip(frames: &[Frame], heights: &[usize], bottom: bool) -> bool {
         })
 }
 
-/// Body rows consumed by the selected fixed bars, in true scroll order.
+/// Body rows consumed by shared aligned top/bottom fixed bars, in true scroll order.
 pub fn shifted_bodies(c: &Case, frames: &[Frame]) -> Option<Vec<Cut>> {
-    let signatures: Vec<_> = frames
-        .iter()
-        .map(|f| screenshot_stitch::Signature::new(f).expect("signature"))
-        .collect();
-    let bars = screenshot_stitch::fixed_bars(&signatures.iter().collect::<Vec<_>>());
+    let min_h = frames.iter().map(Frame::height).min().unwrap_or(0) / 3;
+    let min_w = frames.iter().map(Frame::width).min().unwrap_or(0);
+    if frames.is_empty() || min_h == 0 || min_w == 0 {
+        return None;
+    }
+    let f0 = &frames[0];
+    let top_shared = (0..min_h)
+        .take_while(|&r| {
+            let row0 = &f0.row(r)[..min_w];
+            frames[1..].iter().all(|f| &f.row(r)[..min_w] == row0)
+        })
+        .count();
+    let bot_shared = (0..min_h)
+        .take_while(|&k| {
+            let r0 = f0.height() - 1 - k;
+            let row0 = &f0.row(r0)[..min_w];
+            frames[1..]
+                .iter()
+                .all(|f| &f.row(f.height() - 1 - k)[..min_w] == row0)
+        })
+        .count();
+    let bars = vec![(top_shared, bot_shared); frames.len()];
     for (bottom, actual) in [(false, c.header), (true, c.footer)] {
         let heights: Vec<_> = bars.iter().map(|&(h, f)| if bottom { f } else { h }).collect();
         if heights.iter().any(|&h| h > actual) && !shared_strip(frames, &heights, bottom) {
