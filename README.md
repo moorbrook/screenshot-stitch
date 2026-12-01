@@ -4,7 +4,13 @@
 
 ## Install
 
-Build with a current stable Rust toolchain (edition 2024):
+Install from [crates.io](https://crates.io/crates/screenshot-stitch) (edition 2024, current stable Rust toolchain):
+
+```sh
+cargo install screenshot-stitch --locked
+```
+
+Or build from a local checkout:
 
 ```sh
 cargo build --release --locked        # binary at target/release/stitch

@@ -8,6 +8,7 @@ repository = "https://github.com/moorbrook/screenshot-stitch"
 readme = "README.md"
 keywords = ["screenshot", "stitch", "png", "cli", "image"]
 categories = ["command-line-utilities", "multimedia::images"]
+exclude = ["AGENTS.md", "CLAUDE.md", "examples/", "fuzz/", "scripts/", "tests/"]
 
 [[bin]]
 name = "stitch"
@@ -40,5 +41,4 @@ expect_used = "deny"
 pedantic = { level = "warn", priority = -1 }
 
 [dev-dependencies]
-serde_json = "1.0.154"
 tempfile = "3"
