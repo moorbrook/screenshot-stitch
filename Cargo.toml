@@ -2,7 +2,12 @@
 name = "screenshot-stitch"
 version = "0.1.0"
 edition = "2024"
-publish = false
+description = "Fast, deterministic stitcher for overlapping screenshots of a scrolling view"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/moorbrook/screenshot-stitch"
+readme = "README.md"
+keywords = ["screenshot", "stitch", "png", "cli", "image"]
+categories = ["command-line-utilities", "multimedia::images"]
 
 [[bin]]
 name = "stitch"

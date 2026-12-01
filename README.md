@@ -98,7 +98,7 @@ $ stitch scan shots
 shots: 2 PNGs, 1 groups (skipped 0 non-PNG files, 0 unreadable)
 group 1: 2 shots
   top.png
-  bottom.png (dy=943 dx=-13, 539 of 562 informative rows match)
+  bottom.png (dy=943 dx=-13, 700 of 6170 informative rows match)
 ```
 
 Here `dy=943 dx=-13` means `bottom.png` starts 943 rows below the top of `top.png` and is shifted 13 columns to the left.
@@ -115,11 +115,11 @@ Speed is the point of the project, and every change must keep or improve these n
 
 | Task | Median wall time |
 |---|---|
-| Reference pair, `stitch` | 38.6 ms (decode 10.6, match 13.2, compose 1.6, encode 10.5 ms) |
+| Reference pair, `stitch` | 48.2 ms (decode 9.4, match 22.8, compose 2.0, encode 10.7 ms) |
 | Reference pair, the original uv/NumPy prototype | 7.58 s |
-| `stitch scan a sample screenshots folder`: 99 PNGs (98 valid) | 2.73 s (load about 196 ms, match about 2.54 s) |
+| `stitch scan` (99 PNGs, 98 valid) | 2.73 s (load about 196 ms, match about 2.54 s) |
 
-For the pair, `stitch` ran over 10 runs via `bun scripts/bench.ts 10` (~196x faster than the 7.58 s prototype); the folder scan ran with `stitch scan --timings a sample screenshots folder` on warm cache.
+For the pair, `stitch` ran over 10 runs via `bun scripts/bench.ts 10` (~157x faster than the 7.58 s prototype); the 99-PNG folder scan ran with `stitch scan --timings` on warm cache.
 
 To repeat the pair timing:
 
@@ -130,7 +130,7 @@ bun scripts/bench.ts 10
 
 To compare against the prototype, add its path after the round count, as in `bun scripts/bench.ts 10 path/to/prototype.py`.
 
-The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitches to a 1988 × 2500 RGBA PNG of 1,900,226 bytes. The encoder uses the `png` crate's Fast setting (fdeflate).
+The reference pair is `tests/fixtures/reference/{top,bottom}.png`, and it stitches to a 1988 × 2500 RGBA PNG of 1,923,653 bytes. The encoder uses the `png` crate's Fast setting (fdeflate).
 
 ## How it works
 
@@ -185,3 +185,12 @@ With `--text`, `text_grade` compares a UTF-8 file containing one rendered line p
 The text comparison trims and collapses whitespace, skips empty lines, and preserves case and punctuation. It aligns the fully visible lines first, then accepts one optional exact match per partial line. It reports missing, doubled, and reordered lines, and lists unrecognized extra lines under `unexpected`. Text defect and visibility indices use the text reading order. Run `uv run scripts/test_line_grade.py` to exercise the line defects. Run `uv run scripts/check_round_lines.py round.jsonl` to identify cases where a successful stitch passes the pixel verdict and fails the image line check.
 
 A folder holding two pages' captures (written with a prefix argument to `capture.ts`, and a different step seed for the second page so its shots fall elsewhere) is graded as must-refuse. A case is fair when consecutive shots share at least 30 rows that no header or footer covers, 6 of them informative by `stitch`'s rule.
+
+## License
+
+Dual-licensed under either of:
+
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+at your option.

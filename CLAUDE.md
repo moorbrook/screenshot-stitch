@@ -34,7 +34,7 @@ Joins overlapping screenshots of one scrolling view (terminal output, agent tran
 ## Scan rules (`src/v2/graph.rs`, `src/scan.rs`)
 
 - Exact duplicates (identical `content_hash` + pixels) and near duplicates (`is_near_duplicate_src`, same dimensions with high clean cell agreement) cluster into connected components collapsed onto a member matching every other member in `content_rank` order; clusters without such a centre become ambiguous and leave the graph.
-- Joins use `DEFAULT_SCAN_FLOOR = 12` (named-file `plan` / `--parts` named inputs use `3`). Pairwise candidates come from `propose_folder_pairs` (plus narrow/fallback checks) and `solve_pair_with_peaks_src`, including one-sided bar retries for repeated edge passages (kata `74p2`) while rejecting bar-on-bar overlaps (`PureChromeKind::BothBars`). Weaker pairs (`>= 3` and `< 12` rows) are reported in `weak` and not joined.
+- Joins use `DEFAULT_SCAN_FLOOR = 12` (named-file `plan` / `--parts` named inputs use `3`). Pairwise candidates come from `propose_folder_pairs` (plus narrow/fallback checks) and `solve_pair_with_peaks_src`, including one-sided bar retries for repeated edge passages while rejecting bar-on-bar overlaps (`PureChromeKind::BothBars`). Weaker pairs (`>= 3` and `< 12` rows) are reported in `weak` and not joined.
 - Containment (`check_containment_src`, `CONTAIN_FLOOR = 12`, >= 95% matched inside outer columns; ties broken by `content_rank` never filename) removes contained shots unless they link to shots outside the container's reach (reported as ambiguous).
 - Connected components build a maximum spanning tree (by MDL/match score with `content_rank` ties). Adjacent shots in scroll order whose vertical rows overlap must pass body verification, and non-tree cycle edges that disagree with layout and score at least as high as the weakest path edge mark the group ambiguous. `--parts` searches for disjoint valid chains within `SEARCH_LIMIT` and verifies each selected part through full planning (`JOIN_FLOOR = 12` for scans, `3` for `parts` from CLI inputs).
 
@@ -57,7 +57,7 @@ cargo fmt --check
 
 - `crop_rebuild`: the shots must reconstruct the generated page pixel for pixel. A refusal is allowed when an overlap or the canvas falls outside the documented limits. When all shots agree on the first or last body row at the same screen position, an aligned bar can change the result. When a detected shifted header or footer takes body rows, the expected image uses the remaining bodies to place each seam and choose the margin colour. A refusal is allowed if the remaining bodies lose an extension or fall below the overlap thresholds. Changing input order must give the same result, and adding an exact duplicate must preserve scan groups.
 - `raw_plan`: random small frames never panic, every frame is placed once inside the canvas, and reversing the input gives the same image.
-- `scan_names`: in one case of two, the last two shots show their overlap again at one edge, at the same screen rows and columns, so that a pairwise comparison takes it for a fixed bar (the kata 74p2 shape), and in one case of two of the rest a near copy of one shot is added (one pixel changed). No shot is both grouped, unjoinable or a duplicate copy at once, and a contained shot is neither grouped nor a copy; ambiguities may name any shot. When every overlap meets scan's join floor and no near duplicate was dropped, every shot is in some list. Renaming changes nothing but the names, identical copies counting as one (kata zeye).
+- `scan_names`: in one case of two, the last two shots show their overlap again at one edge, at the same screen rows and columns, so that a pairwise comparison takes it for a fixed bar, and in one case of two of the rest a near copy of one shot is added (one pixel changed). No shot is both grouped, unjoinable or a duplicate copy at once, and a contained shot is neither grouped nor a copy; ambiguities may name any shot. When every overlap meets scan's join floor and no near duplicate was dropped, every shot is in some list. Renaming changes nothing but the names, identical copies counting as one.
 
 Run each for about 10 minutes before landing a change to `v2::{sig, hough, verify, chrome, graph, compose_plan}`:
 
@@ -73,6 +73,6 @@ On macOS, `-s none` is required: AddressSanitizer deadlocks at start-up (it spin
 
 Pass `--text <file>` to align a merged text sequence with the fully visible DOM lines in reading order. The text grade shares the image line mask and reports partly visible lines separately. It derives rows and columns from the manifest boxes. Run `uv run scripts/test_line_grade.py` to check both grades. Stitch failure classes also get a Rust test or a fuzz mode. Pages under `tests/web/` take `?seed=` and declare every element fixed to the window.
 
-## Landing
+## Scripts
 
-Commit on `work/<issue>` in your own worktree, then `swarm pr <issue>` and `swarm land <issue>`. Kata project `screenshot-stitch`. No GitHub CI. Scripts are bun TypeScript; Python only through `uv run`.
+Scripts are Bun TypeScript; Python scripts run only through `uv run`.
